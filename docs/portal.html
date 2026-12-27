@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CeZeOs Music — локальная коллекция</title>
+<style>
+:root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;background:#121716;color:#edf1ed;--green:#7bcf98;--border:#33433a}
+*{box-sizing:border-box}body{margin:0}main{max-width:1060px;margin:auto;padding:clamp(24px,5vw,72px)}
+header{border-bottom:1px solid var(--border);padding-bottom:24px;margin-bottom:36px}
+.brand{color:var(--green);font-size:.85rem;letter-spacing:.18em;text-transform:uppercase;font-weight:700}
+h1{font-size:clamp(2.6rem,6vw,4.5rem);line-height:1.05;margin:12px 0;letter-spacing:-.06em}
+h2{font-size:1.2rem;margin:0 0 10px}p{color:#b6c1ba;margin:0 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+.card{background:#1c2420;border:1px solid var(--border);border-radius:18px;padding:24px}
+.step{display:block;color:var(--green);font-size:.85rem;font-weight:700;margin-bottom:16px}
+a{color:#b5f1be;font-weight:600}.button{display:inline-block;text-decoration:none;background:#80ce9e;color:#102218;padding:10px 16px;border-radius:10px}
+code{word-break:break-word;background:#101613;padding:3px 6px;border-radius:5px;color:#cfdfd0}
+.info{margin-top:24px;padding:20px;border-left:3px solid var(--green);background:#17201a}
+footer{margin-top:32px;color:#89988e;font-size:.85rem}
+</style>
+</head>
+<body><main>
+<header><div class="brand">CeZeOs Music / Локальный стек</div><h1>Твоя музыка.<br>Твоя волна.</h1>
+<p>Один экран настройки, три отдельных приложения. Музыкальная папка доступна серверу только для чтения.</p></header>
+<div class="grid">
+<section class="card"><span class="step">01 · Библиотека</span><h2>Navidrome</h2><p>Открой сервер и создай первого администратора. Добавь отдельные учётные записи для людей, которым нужна своя история.</p><a class="button" href="__NAVIDROME_URL__" target="_blank" rel="noopener noreferrer">Открыть Navidrome ↗</a></section>
+<section class="card"><span class="step">02 · Анализ</span><h2>AudioMuse-AI</h2><p>Пройди встроенный мастер, выбери Navidrome. Адрес между контейнерами: <code>http://navidrome:4533</code>. Введи свою учётку в самом AudioMuse.</p><a class="button" href="__AUDIOMUSE_URL__/setup" target="_blank" rel="noopener noreferrer">Настроить AudioMuse ↗</a></section>
+<section class="card"><span class="step">03 · Прослушивание</span><h2>Feishin Graphite</h2><p>Запусти сборку Feishin из отдельного релиза и подключи Navidrome по адресу <code>__NAVIDROME_URL__</code>. AudioMuse: <code>__AUDIOMUSE_URL__</code>.</p><p>Исходники и инструкции сборки: см. README репозитория.</p></section>
+</div>
+<div class="info"><h2>После первого запуска</h2><p>Начни с небольшого анализа, затем весь каталог. Запускай кластеринг и Sonic Fingerprint только после анализа; для каждого пользователя используй его собственную учётку. Автоматический анализ новых треков можно настроить через встроенное расписание AudioMuse.</p></div>
+<footer>По умолчанию сервисы доступны только на localhost. Не открывай Docker socket, порт PostgreSQL или административные интерфейсы наружу. Пароли сохраняются локально и не отправляются с этой страницы.</footer>
+</main></body></html>

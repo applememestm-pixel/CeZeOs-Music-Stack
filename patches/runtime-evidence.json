@@ -1,0 +1,14 @@
+{
+  "label": "locally verified Graphite real-wave, timed lyrics ring, clean controls source candidate; binary distribution not included",
+  "upstream": "Feishin 1.17.0",
+  "source_patch_sha256": "72c4d7ea63e0bfdbc5fe9723b3aca965cbb35448962156bbf5f1a0fbec5f71df",
+  "verified_runtime_sha256": {
+    "feishin": "89c4100468eb334b4899f01d105132a88a362bf26667b29772f9243d6a449969",
+    "resources/app/out/main/index.js": "d8cf52a714e2f4d0fbf6bbbb6b7b78eb56fc57a6fe69b65ddc7c7e5e3d0b0a59",
+    "resources/app/out/preload/index.js": "c84d4359883e08573afda3005ddd86f7818d9bbc783bfd52199f24bc643a36d9",
+    "resources/app/out/renderer/index.html": "bae06e89c71dd3eea2109ecb04037f71b6b969260bc8e0e038796775c10817d6"
+  },
+  "renderer_main_preload_manifest_sha256": "2d4b1fc3555c4e73762728bf91263455f6433e68afbd21c6875c4d7c0dd8d623",
+  "manifest_files": 345,
+  "not_a_public_release": true
+}

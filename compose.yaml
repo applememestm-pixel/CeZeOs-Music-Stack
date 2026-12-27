@@ -1,0 +1,139 @@
+# CeZeOs Music Stack — private, local-first defaults
+name: cezeos-music
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-audiomuse-env: &audiomuse-env
+  TZ: "${TZ:-Etc/UTC}"
+  POSTGRES_USER: audiomuse
+  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Run python3 setup.py init first}"
+  POSTGRES_DB: audiomusedb
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  TEMP_DIR: /app/temp_audio
+  AI_MODEL_PROVIDER: "NONE"
+  LYRICS_API_ENABLE: "false"
+  LYRICS_ASR_ENABLE: "false"
+  LYRICS_ENABLED: "false"
+  NEURAL_FINGERPRINT_ENABLED: "false"
+  SMART_FADE_ADVANCED: "false"
+x-audiomuse: &audiomuse
+  image: ghcr.io/neptunehub/audiomuse-ai:3.8.4@sha256:9ce29743af45b22aff014ded340adf2cb81ea6c0fb47666185fbbd88bb0e192c
+  platform: linux/amd64
+  pull_policy: missing
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  depends_on:
+    postgres:
+      condition: service_healthy
+  networks: [media, database]
+  logging: *logging
+services:
+  navidrome:
+    image: deluan/navidrome:0.64.1@sha256:df22d661b8d0322c33754d999b567150df9e131a47ae53be71fed0154bf8cef5
+    platform: linux/amd64
+    pull_policy: missing
+    restart: unless-stopped
+    user: "${LOCAL_UID:?Run setup.py init}:${LOCAL_GID:?Run setup.py init}"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      TZ: "${TZ:-Etc/UTC}"
+      ND_DATAFOLDER: /data
+      ND_MUSICFOLDER: /music
+      ND_PORT: "4533"
+      ND_LOGLEVEL: info
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_LASTFM_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${NAVIDROME_PORT:-4533}:4533"
+    volumes:
+      - type: bind
+        source: "${NAVIDROME_DATA_DIR:?Run setup.py init}"
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${MUSIC_DIR:?Provide a music directory with setup.py init}"
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4533/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [media]
+    cpus: "1.0"
+    mem_limit: "1g"
+    logging: *logging
+  postgres:
+    image: postgres:15-alpine@sha256:5431b29c59f807043386076eca4cada025b77cf0a4210578a98ec39f833ad9d9
+    platform: linux/amd64
+    pull_policy: missing
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: "${TZ:-Etc/UTC}"
+      POSTGRES_USER: audiomuse
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Run setup.py init first}"
+      POSTGRES_DB: audiomusedb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "audiomuse", "-d", "audiomusedb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [database]
+    cpus: "0.75"
+    mem_limit: "768m"
+    logging: *logging
+  audiomuse:
+    <<: *audiomuse
+    environment:
+      <<: *audiomuse-env
+      SERVICE_TYPE: flask
+    ports:
+      - "127.0.0.1:${AUDIOMUSE_PORT:-8000}:8000"
+    volumes:
+      - flask-temp:/app/temp_audio
+      - flask-plugins:/app/plugin/installed
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    cpus: "1.5"
+    mem_limit: "4g"
+  worker:
+    <<: *audiomuse
+    environment:
+      <<: *audiomuse-env
+      SERVICE_TYPE: worker
+    volumes:
+      - worker-temp:/app/temp_audio
+      - worker-plugins:/app/plugin/installed
+    healthcheck:
+      test: ["CMD-SHELL", "supervisorctl -c /etc/supervisor/conf.d/supervisord.conf status queue-worker-default queue-worker-high queue-maintenance | awk '$$2==\"RUNNING\" { n++ } END { exit n==3 ? 0 : 1 }'"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    cpus: "2.0"
+    mem_limit: "6g"
+networks:
+  media: {}
+  database:
+    internal: true
+volumes:
+  pgdata: {}
+  flask-temp: {}
+  worker-temp: {}
+  flask-plugins: {}
+  worker-plugins: {}
