@@ -1,14 +1,40 @@
 {
-  "label": "locally verified Graphite real-wave, timed lyrics ring, clean controls source candidate; binary distribution not included",
+  "label": "Cumulative Graphite source checkpoint, independently rebuilt and tested on Linux x86_64; binaries not distributed",
   "upstream": "Feishin 1.17.0",
-  "source_patch_sha256": "72c4d7ea63e0bfdbc5fe9723b3aca965cbb35448962156bbf5f1a0fbec5f71df",
+  "source_patch_sha256": "1045d0e2e53796062eeb122b0ba931dce26719613d8c63d952590050ddf700ee",
+  "source_files": 103,
   "verified_runtime_sha256": {
     "feishin": "89c4100468eb334b4899f01d105132a88a362bf26667b29772f9243d6a449969",
-    "resources/app/out/main/index.js": "d8cf52a714e2f4d0fbf6bbbb6b7b78eb56fc57a6fe69b65ddc7c7e5e3d0b0a59",
-    "resources/app/out/preload/index.js": "c84d4359883e08573afda3005ddd86f7818d9bbc783bfd52199f24bc643a36d9",
-    "resources/app/out/renderer/index.html": "bae06e89c71dd3eea2109ecb04037f71b6b969260bc8e0e038796775c10817d6"
+    "resources/app/out/main/index.js": "ef2f03ea5a6e6d75e29a34e38f8a64a02b90e34f3cc62ce7ce529a5ce8bdb7c5",
+    "resources/app/out/preload/index.js": "dc2d513a66512e3b4be2a5c60a7b79327b717b433b7d51ac495234f5dddecda0",
+    "resources/app/out/renderer/index.html": "4059f1b07f9c84d9e7190ec453741afc1dd7b5b2ded20d39b9ca19b82fc98351"
   },
-  "renderer_main_preload_manifest_sha256": "2d4b1fc3555c4e73762728bf91263455f6433e68afbd21c6875c4d7c0dd8d623",
-  "manifest_files": 345,
+  "renderer_main_preload_manifest_sha256": "942628ff5d56bb83ea6406bf524fde4c0d99367edd781d226016dd850f32bce9",
+  "manifest_files": 323,
+  "clean_rebuild": {
+    "entry_hashes_identical": true,
+    "output_files": 322,
+    "byte_identical_files": 287,
+    "source_map_only_differences": 35
+  },
+  "tests": {
+    "unit": 32,
+    "setup": 4,
+    "typescript_targets": 2,
+    "electron_build": true,
+    "native_fixture_suites": [
+      "AudioMuse and Wave stream resolution/diversity",
+      "vinyl-only, software gain and centered lyric geometry",
+      "HD artwork modal"
+    ],
+    "chromium_fixture_suites": [
+      "voice color",
+      "parallel/backing voice layout",
+      "interlude timing and geometry",
+      "wrapped sequential fill and fixed glyph positions"
+    ],
+    "isolated_network": true,
+    "system_master_volume_unchanged": true
+  },
   "not_a_public_release": true
 }

@@ -28,6 +28,12 @@ EXPLICIT_NEW = {
     "src/shared/discovery/wave-diversity.ts",
     "src/renderer/features/player/resolve-song-ids.ts",
     "src/renderer/features/player/components/player-art-palette.ts",
+    "src/renderer/features/player/components/use-player-art-palette.ts",
+    "src/main/features/core/lyrics/dms-local-voices.ts",
+    "src/renderer/features/lyrics/api/dms-wavy-progress.ts",
+    "src/renderer/features/lyrics/api/voice-colors.ts",
+    "src/renderer/features/lyrics/api/wrapped-text-sweep.ts",
+    "graphite-tests/dms-voice-cues.test.cjs",
     "src/renderer/features/player/components/vinyl-artwork.tsx",
     "src/renderer/features/player/components/vinyl-artwork.module.css",
     "graphite-tests/resolve-wave-songs.test.mjs",
@@ -75,7 +81,7 @@ def main():
     unexpected = tracked - permitted
     if unexpected:
         raise RuntimeError("Unexpected tracked changes (review deliberately): " + ", ".join(sorted(unexpected)))
-    new = names(run(source, "git", "ls-files", "--others", "--exclude-standard", "-z", "--", "src", "qa/discovery/test.mjs", "graphite-tests/resolve-wave-songs.test.mjs", "graphite-tests/wave-diversity.test.mjs", "graphite-tests/player-art-palette.test.mjs", "graphite-tests/lyrics-gap.test.mjs"))
+    new = names(run(source, "git", "ls-files", "--others", "--exclude-standard", "-z", "--", "src", "qa/discovery/test.mjs", "graphite-tests/resolve-wave-songs.test.mjs", "graphite-tests/wave-diversity.test.mjs", "graphite-tests/player-art-palette.test.mjs", "graphite-tests/lyrics-gap.test.mjs", "graphite-tests/dms-voice-cues.test.cjs"))
     if new != EXPLICIT_NEW:
         raise RuntimeError("Changed source allowlist; review missing/new files: " + ", ".join(sorted(new ^ EXPLICIT_NEW)))
     paths = sorted(permitted | new)
@@ -86,7 +92,7 @@ def main():
             raise RuntimeError("Unexpected source entry: " + path)
         data = f.read_bytes()
         file_hashes[path] = sha(data)
-        if f.suffix in (".ts", ".tsx", ".css", ".md", ".mjs", ".json"):
+        if f.suffix in (".ts", ".tsx", ".css", ".md", ".mjs", ".cjs", ".json"):
             # Reject host-specific paths or likely keys; ordinary placeholder strings allowed.
             text = data.decode("utf-8")
             if re.search(r"(?<![\w/])(?:/mnt/[^\s\x27\x22]+/[^\s\x27\x22]+|/home/[^\s/\x27\x22]+/|/run/media/[^\s/\x27\x22]+/)|BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY", text):

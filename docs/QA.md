@@ -42,3 +42,17 @@ Run repeatable tests: `python3 -m unittest discover -s tests` and (with pinned i
 - Re-applied the final 75-file real-wave patch to a freshly extracted pinned upstream archive; all 17 core fixture tests and five Discovery tests completed (22/22), using the existing frozen dependency cache without new downloads. Four integration setup unit tests passed (4/4). The actual renderer verified two separate bounded local recency scopes and preserved custom accent. This source pre-release does not contain a packaged binary; fresh-machine installation remains unverified.
 
 - Final 83-file source patch with timed interlude ring and clean lyrics controls: pristine apply & exact file hashes PASS. Clean upstream archive test run 17 core + 5 Discovery + 3 lyric gap tests (25/25), and earlier 4/4 setup integration tests. Isolated Chromium actual engine/CSS: 32px ring visible, correct bounded 0→50% initial rest, pause unchanged, explicit rest seek 25→75%, rich gap correct, hover no timing change, plain long lines not guessed; source verified no inline offset controls and draft-only correction until confirmation. The final offset controls were not manually exercised on a physical desktop; no user media or lyrics are included.
+
+
+## 2026-12-30 cumulative source checkpoint
+
+This latest evidence supersedes older patch counts/hashes above (retained as historical QA). The 103-file source patch was applied and hash-checked against a freshly extracted pinned upstream archive. Cached frozen dependencies were reused; 32/32 portable tests, 4/4 setup tests, both TS targets and an independent Electron Vite production build completed. 287 outputs matched byte-for-byte, including the runtime entry bundles; the remaining 35 differences were solely source maps, with identical output filenames.
+
+The newly compiled outputs also passed isolated, network-disabled tests via the actual Electron entrypoint using mock Navidrome and AudioMuse services. No actual personal track was played.
+
+- Wave: authenticated song detail resolution and synthetic stream playback, partial IDs skip, all-missing preserves existing queue; local CLAP and artist operations; three real renderer personal refreshes balanced artist pools and applied seed/recent avoidance.
+- Player: one circular vinyl centered at x=960, 440×440; no sleeve; no blur layer with backdrop off; app-local software gain changed while media volume remained unity; host master volume unchanged. Centered interlude marker and real lyric glyphs aligned, 46px marker and ~30px gap at 38px font.
+- Artwork: native artist and album modals requested 1600px source; 1600×1000 displayed at 1533×958, while 120×80 stayed 120×80 (no forced upscaling).
+- Chromium: explicit parallel/backing cues, album-based palette and cue clock, long/short-rest suppression and mobile/desktop centered interlude geometry, sequential fill across three wrapped rows with stable horizontal glyph positions.
+
+The runtime candidate's saved 323-file checksum manifest verified independently. [Latest evidence](../patches/runtime-evidence.json) records entry hashes. No installed application or production server was changed by this verification; runtime binaries, local logs and private media are not included in GitHub.

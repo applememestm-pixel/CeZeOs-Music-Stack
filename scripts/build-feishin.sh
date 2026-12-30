@@ -35,14 +35,12 @@ else
 fi
 "${pn[@]}" install --frozen-lockfile
 "${pn[@]}" run typecheck
-node --test graphite-tests/navidrome-placeholder.test.mjs graphite-tests/resolve-wave-songs.test.mjs graphite-tests/wave-diversity.test.mjs graphite-tests/player-art-palette.test.mjs
+node --test graphite-tests/navidrome-placeholder.test.mjs graphite-tests/resolve-wave-songs.test.mjs graphite-tests/wave-diversity.test.mjs graphite-tests/player-art-palette.test.mjs graphite-tests/lyrics-gap.test.mjs graphite-tests/dms-voice-cues.test.cjs
 esbuild="$(find node_modules/.pnpm -path '*/node_modules/esbuild/bin/esbuild' -type f -print -quit)"
 [[ -x "$esbuild" ]] || { echo "esbuild from frozen dependency lock not found." >&2; exit 1; }
 fixture_bundle="$(mktemp /tmp/cezeos-feishin-discovery-XXXXXXXX.cjs)"
 trap 'rm -f -- "$fixture_bundle"' EXIT
 "$esbuild" qa/discovery/test.mjs --bundle --platform=node --format=cjs --outfile="$fixture_bundle"
-node --test "$fixture_bundle"
-"$esbuild" graphite-tests/lyrics-gap.test.mjs --bundle --platform=node --format=cjs --tsconfig=tsconfig.web.json --outfile="$fixture_bundle"
 node --test "$fixture_bundle"
 "${pn[@]}" run build:electron
 echo "Compiled Feishin. To produce a non-publishing Linux build artifact, use pnpm run package:linux:pr."

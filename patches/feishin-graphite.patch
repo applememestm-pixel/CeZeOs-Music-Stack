@@ -4812,10 +4812,18 @@ literal 0
 HcmV?d00001
 
 diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
-index 00d592fbec4ef4815c8f7c6cf4a007f44af05836..a9d8b54ad0baaadf555f81bcc63d1cf4cf822a15 100644
+index 00d592fbec4ef4815c8f7c6cf4a007f44af05836..39d6af0bf1f5e298be5aec67e51978cec05d2cdd 100644
 --- a/src/i18n/locales/en.json
 +++ b/src/i18n/locales/en.json
-@@ -764,6 +764,7 @@
+@@ -628,6 +628,7 @@
+             "lyrics": "Lyrics",
+             "lyricLayers": "Lyric layers",
+             "lyricLanguage": "Language",
++            "lyricTextSize": "Lyrics text size",
+             "showPronunciation": "Pronunciation",
+             "showTranslation": "Translation",
+             "related": "Related",
+@@ -764,6 +765,7 @@
          "play": "Play",
          "playbackFetchCancel": "This is taking a while… close the notification to cancel",
          "playbackFetchInProgress": "Loading songs…",
@@ -4824,7 +4832,7 @@ index 00d592fbec4ef4815c8f7c6cf4a007f44af05836..a9d8b54ad0baaadf555f81bcc63d1cf4
          "playbackSpeed": "Playback speed",
          "playRandom": "Play random",
 diff --git a/src/i18n/locales/ru.json b/src/i18n/locales/ru.json
-index 724abc94ef4965a09bde3f85f0f30fd3994f0f84..b1156e7398919264c4fab5261ffc6602b2c67840 100644
+index 724abc94ef4965a09bde3f85f0f30fd3994f0f84..39464a8e18260d322b4f2880b0e0d34c92575082 100644
 --- a/src/i18n/locales/ru.json
 +++ b/src/i18n/locales/ru.json
 @@ -454,6 +454,7 @@
@@ -4835,6 +4843,14 @@ index 724abc94ef4965a09bde3f85f0f30fd3994f0f84..b1156e7398919264c4fab5261ffc6602
          "playbackFetchNoResults": "Не найдено ни одной песни",
          "playbackFetchInProgress": "Загрузка песен…",
          "addNext": "Следующий",
+@@ -544,6 +545,7 @@
+             "noLyrics": "Текст песни не найден",
+             "lyricLayers": "Слои текста песни",
+             "lyricLanguage": "Язык",
++            "lyricTextSize": "Размер текста",
+             "showPronunciation": "Произношение",
+             "showTranslation": "Перевод"
+         },
 diff --git a/src/main/features/core/index.ts b/src/main/features/core/index.ts
 index 0528f2bf00d04dbdd1fecda16112516fa250f80a..c9889cc85482212f2d736f04164174d9fa4d4129 100644
 --- a/src/main/features/core/index.ts
@@ -4845,6 +4861,61 @@ index 0528f2bf00d04dbdd1fecda16112516fa250f80a..c9889cc85482212f2d736f04164174d9
  import './visualizer';
 +import './audiomuse';
 +import './discovery';
+diff --git a/src/main/features/core/lyrics/index.ts b/src/main/features/core/lyrics/index.ts
+index 2a0aa7eb60663bb9f28c31b231e538daf0e7e767..020861734bbef46881c0a3052290da8b54269398 100644
+--- a/src/main/features/core/lyrics/index.ts
++++ b/src/main/features/core/lyrics/index.ts
+@@ -1,6 +1,7 @@
+ import { ipcMain } from 'electron';
+ 
+ import { store } from '../settings';
++import { readDmsVoiceLyrics } from './dms-local-voices';
+ import {
+     convertFurigana,
+     convertFuriganaFragment,
+@@ -225,6 +226,8 @@ const getRemoteLyricsById = async (params: LyricGetQuery): Promise<null | string
+     return response;
+ };
+ 
++ipcMain.handle('lyric-local-dms-voices', async (_event, song: Song) => readDmsVoiceLyrics(song));
++
+ ipcMain.handle('lyric-by-song', async (_event, song: any) => {
+     const lyric = await getRemoteLyrics(song);
+     return lyric;
+diff --git a/src/main/features/core/player/index.ts b/src/main/features/core/player/index.ts
+index 7aeb3a2f584eb56e009f61f103ad62690be965ea..0f72908dc19d30fb65040a63dd78aa04aac6fe4f 100644
+--- a/src/main/features/core/player/index.ts
++++ b/src/main/features/core/player/index.ts
+@@ -566,11 +566,12 @@ ipcMain.on('player-auto-next', async (_event, url?: string) => {
+ // Sets the volume to the given value (0-100)
+ ipcMain.on('player-volume', async (_event, value: number) => {
+     try {
+-        if (!value || value < 0 || value > 100) {
++        if (!Number.isFinite(value) || value < 0 || value > 100) {
+             return;
+         }
+ 
+-        await getMpvInstance()?.volume(value);
++        // MPV software volume; never use ao-volume or a system sink setter.
++        await getMpvInstance()?.setProperty('volume',value);
+     } catch (err: any | NodeMpvError) {
+         mpvLog({ action: `Failed to set volume to ${value}` }, err);
+     }
+diff --git a/src/main/features/core/remote/index.ts b/src/main/features/core/remote/index.ts
+index 1d14d67dc6fde46bd59f4f32c5a00689089ec05d..1c6bd332f3b64c4abf1de5046aa5b2c3bbb8154f 100644
+--- a/src/main/features/core/remote/index.ts
++++ b/src/main/features/core/remote/index.ts
+@@ -909,6 +909,10 @@ ipcMain.on('update-song', (_event, song: QueueSong | undefined, imageUrl?: null
+ });
+ 
+ ipcMain.on('update-volume', (_event, volume: number) => {
++    if(!Number.isFinite(volume))return;
++    volume=Math.max(0,Math.min(100,volume));
++    // MPRIS Volume describes this application, not the system master.
++    if(mprisPlayer && Math.abs(mprisPlayer.volume-volume/100)>.0001)mprisPlayer.volume=volume/100;
+     currentState.volume = volume;
+     broadcast({ data: volume, event: 'volume' });
+ });
 diff --git a/src/preload/index.ts b/src/preload/index.ts
 index adef21503f8cd3ab6e215439f3e41711bfe567c6..cde91116055be79addd8ce906bcba5116f9c5d0d 100644
 --- a/src/preload/index.ts
@@ -4874,6 +4945,35 @@ index adef21503f8cd3ab6e215439f3e41711bfe567c6..cde91116055be79addd8ce906bcba511
      dlnaPlayer,
      dlnaPlayerListener,
      getPathForFile: webUtils.getPathForFile,
+diff --git a/src/preload/lyrics.ts b/src/preload/lyrics.ts
+index 21c96cb0b0c5d6a1033e5bef955e161c918aecfd..ab03459c3d2e64123660321b8bbb73286275e49d 100644
+--- a/src/preload/lyrics.ts
++++ b/src/preload/lyrics.ts
+@@ -7,8 +7,16 @@ import {
+     LyricSource,
+ } from '../main/features/core/lyrics';
+ 
++import type { DmsVoiceLyric } from '../main/features/core/lyrics/dms-local-voices';
++
+ import { QueueSong } from '/@/shared/types/domain-types';
+ 
++const getLocalDmsVoiceLyrics = (song: QueueSong): Promise<DmsVoiceLyric | null> => {
++    // The main process receives metadata only, not a filepath or secret.
++    const { album, artistName, artists, duration, name } = song;
++    return ipcRenderer.invoke('lyric-local-dms-voices', { album, artistName, artists: artists.map(({ name }) => ({ name })), duration, name });
++};
++
+ const getRemoteLyricsBySong = (song: QueueSong) => {
+     const result = ipcRenderer.invoke('lyric-by-song', song);
+     return result;
+@@ -51,6 +59,7 @@ export const lyrics = {
+     convertFuriganaFragment,
+     convertRomaji,
+     convertRomajiTokens,
++    getLocalDmsVoiceLyrics,
+     getRemoteLyricsByRemoteId,
+     getRemoteLyricsBySong,
+     parseLyricsTextTokens,
 diff --git a/src/renderer/components/feature-carousel/feature-carousel.module.css b/src/renderer/components/feature-carousel/feature-carousel.module.css
 index 21ee99940b853f9924d293648c1ba80bee782fe1..5d64ca508b54b417046896ae7be46b2bd0dc4a67 100644
 --- a/src/renderer/components/feature-carousel/feature-carousel.module.css
@@ -5169,6 +5269,56 @@ index 5ca5014d96b546678a6a48293c75ed698cc2196a..45c61ac6068c7dd0fc8f64bef402ac76
                          }}
                      />
                      {songs && songs.length > 0 && (
+diff --git a/src/renderer/features/lyrics/api/lyrics-api.ts b/src/renderer/features/lyrics/api/lyrics-api.ts
+index f7e0ea027a01e0188615723e86e45414d7053c7a..779593bbb2ad0b382214227809fda5d6aee3ab78 100644
+--- a/src/renderer/features/lyrics/api/lyrics-api.ts
++++ b/src/renderer/features/lyrics/api/lyrics-api.ts
+@@ -153,6 +153,7 @@ export async function fetchLocalLyrics(params: {
+ 
+     const server = getServerById(serverId);
+     if (!server) throw new Error('Server not found');
++    const dms = await lyricsIpc?.getLocalDmsVoiceLyrics?.(song).catch(() => null);
+ 
+     if (hasFeature(server, ServerFeature.LYRICS_MULTIPLE_STRUCTURED)) {
+         const subsonicLyrics = await api.controller
+@@ -161,7 +162,11 @@ export async function fetchLocalLyrics(params: {
+                 query: { songId: song.id },
+             })
+             .catch(console.error);
+-        if (subsonicLyrics?.length) return subsonicLyrics;
++        if (subsonicLyrics?.length) {
++            const hasNativeVoices = subsonicLyrics.some(l => l.synced && (l.agents?.length ?? 0) > 1);
++            return dms && !hasNativeVoices ? [dms, ...subsonicLyrics] : subsonicLyrics;
++        }
++        if (dms) return [dms];
+     } else if (hasFeature(server, ServerFeature.LYRICS_SINGLE_STRUCTURED)) {
+         const jfLyrics = await api.controller
+             .getLyrics({
+@@ -169,6 +174,7 @@ export async function fetchLocalLyrics(params: {
+                 query: { songId: song.id },
+             })
+             .catch((err) => console.error(err));
++        if (dms) return [dms];
+         if (jfLyrics) {
+             return {
+                 artist: song.artists?.[0]?.name,
+@@ -179,6 +185,7 @@ export async function fetchLocalLyrics(params: {
+             };
+         }
+     } else if (song.lyrics) {
++        if (dms) return [dms];
+         return {
+             artist: song.artists?.[0]?.name,
+             lyrics: formatLyrics(song.lyrics),
+@@ -187,7 +194,7 @@ export async function fetchLocalLyrics(params: {
+             source: server?.name ?? 'music server',
+         };
+     }
+-    return null;
++    return dms ? [dms] : null;
+ }
+ 
+ export async function fetchRemoteLyricsAuto(song: QueueSong): Promise<FullLyricsMetadata | null> {
 diff --git a/src/renderer/features/lyrics/components/lyrics-settings-form.tsx b/src/renderer/features/lyrics/components/lyrics-settings-form.tsx
 index be615742ed541788bfc2fdbae6db1cac03e4dac2..d48ad5a39b7c079d3daf27a06a58cb7d41ecd500 100644
 --- a/src/renderer/features/lyrics/components/lyrics-settings-form.tsx
@@ -5271,10 +5421,16 @@ index caf2c433f1c1fd481b7a8a25a9bd6483b03363a6..3a83916ad4d5b7b35c8494e928ee8683
 +    return <LyricsSettingsForm settingsKey={innerProps.settingsKey} songOffset={innerProps.songOffset} />;
  };
 diff --git a/src/renderer/features/lyrics/hooks/lyrics-animation-engine.ts b/src/renderer/features/lyrics/hooks/lyrics-animation-engine.ts
-index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8b013597b 100644
+index 384865cea250b1ad1af82509a160cb5eb45879b6..1af99829c31322af7010ffa70099efdc60c48f09 100644
 --- a/src/renderer/features/lyrics/hooks/lyrics-animation-engine.ts
 +++ b/src/renderer/features/lyrics/hooks/lyrics-animation-engine.ts
-@@ -5,6 +5,7 @@ import {
+@@ -1,3 +1,5 @@
++import { measureWrappedText, wrappedSweepBackground, WrappedTextRow } from '/@/renderer/features/lyrics/api/wrapped-text-sweep';
++import { getDmsWavyProgress } from '/@/renderer/features/lyrics/api/dms-wavy-progress';
+ import {
+     animateScrollTop,
+     computeScrollDurationMs,
+@@ -5,6 +7,7 @@ import {
  import {
      getLineEndMs,
      getLyricLineStartMs,
@@ -5282,7 +5438,21 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
      lyricsHasWordCues,
  } from '/@/renderer/features/lyrics/api/lyrics-utils';
  import { SynchronizedLyrics } from '/@/shared/types/domain-types';
-@@ -45,6 +46,7 @@ export interface LineData {
+@@ -23,6 +26,13 @@ const DEFAULT_LINE_LEAD_TIME_MS = 800;
+ const RICHSYNC_TIMING_OFFSET_MS = 150;
+ const SYNC_TIMING_OFFSET_MS = 115;
+ const HIGHLIGHT_DURATION_MULTIPLIER = 1.6;
++export const MIN_INTERLUDE_SECONDS = 8;
++
++interface LyricsInterlude {
++    anchorIndex: number;
++    start: number;
++    end: number;
++}
+ 
+ export interface AnimEngineState {
+     lastActiveElements: LineData[];
+@@ -45,6 +55,7 @@ export interface LineData {
      duration: number;
      element: HTMLElement;
      hasWordCues: boolean;
@@ -5290,7 +5460,35 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
      height: number;
      isAnimating: boolean;
      isAnimationPlayStatePlaying: boolean;
-@@ -331,6 +333,7 @@ export const buildLyricsDataFromDom = ({
+@@ -55,18 +66,27 @@ export interface LineData {
+     parts: PartData[];
+     position: number;
+     time: number;
++    wrappedText?: {target:HTMLElement;rows:WrappedTextRow[]}[];
++    voiceRows: { element: HTMLElement; start: number; end: number }[];
+ }
+ 
+ export interface LyricsData {
+     container: HTMLElement;
+     lineIdPrefix: 'karaoke-line' | 'lyric';
+     lines: LineData[];
++    interludes: LyricsInterlude[];
++    marker: SVGSVGElement | null;
++    markerPath: SVGPathElement | null;
++    markerTrack: SVGPathElement | null;
++    markerCenterX: number;
++    markerSize: number;
+     syncType: LyricsSyncType;
+ }
+ 
+ export type LyricsSyncType = 'none' | 'richsync' | 'synced';
+ 
+ export interface PartData {
++    wrappedText?: {target:HTMLElement;rows:WrappedTextRow[]};
+     animationStartTimeMs: number;
+     duration: number;
+     element: HTMLElement;
+@@ -331,6 +351,7 @@ export const buildLyricsDataFromDom = ({
              duration: durationMs / 1000,
              element: lineElement,
              hasWordCues: parts.length > 0,
@@ -5298,10 +5496,46 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
              height: -1,
              isAnimating: false,
              isAnimationPlayStatePlaying: false,
-@@ -365,6 +368,10 @@ export const buildLyricsDataFromDom = ({
+@@ -341,6 +362,7 @@ export const buildLyricsDataFromDom = ({
+             parts,
+             position: -1,
+             time: startMs / 1000,
++            voiceRows: Array.from(lineElement.querySelectorAll<HTMLElement>('[data-voice-start][data-voice-end]')).map(element => ({ element, start: Number(element.dataset.voiceStart), end: Number(element.dataset.voiceEnd) })).filter(row => Number.isFinite(row.start) && Number.isFinite(row.end) && row.end > row.start),
+         });
+     }
+ 
+@@ -354,10 +376,24 @@ export const buildLyricsDataFromDom = ({
+         syncType = 'richsync';
+     }
+ 
++    const marker = container.querySelector<SVGSVGElement>('.lyrics-interlude-marker');
++    const interludes = marker && syncType !== 'none' ? getLyricsInterludes(lines) : [];
++    const anchors = new Set(interludes.map((gap) => gap.anchorIndex));
++    for (const [index, line] of lines.entries()) {
++        line.element.toggleAttribute('data-lyrics-interlude-anchor', anchors.has(index));
++        line.element.toggleAttribute('data-lyrics-interlude-rest', Boolean(line.isRest && interludes.some(gap=>line.time>=gap.start && line.time<gap.end)));
++    }
++
+     return {
+         container,
+         lineIdPrefix,
+         lines,
++        interludes,
++        marker,
++        markerPath: marker?.querySelector('.lyrics-interlude-stroke') ?? null,
++        markerTrack: marker?.querySelector('.lyrics-interlude-track') ?? null,
++        markerCenterX: 0,
++        markerSize: 36,
+         syncType,
+     };
+ };
+@@ -365,11 +401,42 @@ export const buildLyricsDataFromDom = ({
  export const recalculateLinePositions = (lyricsData: LyricsData): void => {
      const { container, lines } = lyricsData;
      const containerRect = container.getBoundingClientRect();
++    const size = lyricsData.marker?.getBoundingClientRect().width || 36;
++    lyricsData.markerSize = size;
++    lyricsData.marker?.setAttribute('viewBox', `0 0 ${size} ${size}`);
 +    const padding = `${Math.round(containerRect.height * 0.46)}px`;
 +    if (container.style.getPropertyValue('--lyrics-center-padding') !== padding) {
 +        container.style.setProperty('--lyrics-center-padding', padding);
@@ -5309,7 +5543,37 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
  
      for (const line of lines) {
          const rect = line.element.getBoundingClientRect();
-@@ -385,6 +392,7 @@ const clearPartAnimation = (part: PartData): void => {
+-        line.position = rect.top - containerRect.top + container.scrollTop;
++        line.position = rect.top - containerRect.top - container.clientTop + container.scrollTop;
+         line.height = rect.height;
++        const measure=(target:HTMLElement)=>{
++            const rows=measureWrappedText(target);
++            if(rows.length>1)return {target,rows};
++            target.removeAttribute('data-wrapped-sweep');
++            target.style.removeProperty('--wrapped-sweep-background');
++            return undefined;
++        };
++        line.wrappedText=Array.from(line.element.querySelectorAll<HTMLElement>('[data-lyric-line-text]')).map(measure).filter((x):x is {target:HTMLElement;rows:WrappedTextRow[]}=>Boolean(x));
++        for(const part of [...line.parts,...line.overlayParts]){
++            const target=part.element.querySelector<HTMLElement>('.karaoke-word-highlight');
++            part.wrappedText=target?measure(target):undefined;
++        }
++    }
++
++    // Center on the padded text column, not the current line's alignment or
++    // the outer flex item's default start position. Resize recalculates it.
++    const content = container.firstElementChild as HTMLElement | null;
++    if (content) {
++        const rect = content.getBoundingClientRect();
++        const style = window.getComputedStyle(content);
++        const left = Number.parseFloat(style.paddingLeft) || 0;
++        const right = Number.parseFloat(style.paddingRight) || 0;
++        lyricsData.markerCenterX = rect.left - containerRect.left - container.clientLeft + container.scrollLeft +
++            (rect.width + left - right) / 2;
+     }
+ };
+ 
+@@ -385,6 +452,7 @@ const clearPartAnimation = (part: PartData): void => {
  };
  
  const clearLineAnimation = (line: LineData): void => {
@@ -5317,7 +5581,7 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
      line.element.style.removeProperty('--karaoke-swipe-delay');
      line.element.style.removeProperty('--karaoke-anim-delay');
      line.element.classList.remove(LINE_ANIMATING_CLASS);
-@@ -466,7 +474,8 @@ export const animateLyricsScrollTo = (
+@@ -466,7 +534,8 @@ export const animateLyricsScrollTo = (
  
      cancelActiveLyricsScroll(ss);
  
@@ -5327,7 +5591,7 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
      if (scrollTop === 0 && !ss.doneFirstInstantScroll) {
          useSmoothScroll = false;
          ss.doneFirstInstantScroll = true;
-@@ -503,6 +512,46 @@ const scrollToPosition = (
+@@ -503,6 +572,82 @@ const scrollToPosition = (
      animateLyricsScrollTo(state, scrollContainer, scrollPos, smoothScroll);
  };
  
@@ -5347,34 +5611,70 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
 +    return singing ? 'singing' : 'waiting';
 +};
 +
-+/** Progress through a genuine bounded interlude. No final-line end or
-+ * long plain-LRC instrumental interval is ever inferred. */
++/** Long rests bounded by the next real lyric, explicit blank cues, or known
++ * word/line end. A plain LRC has no known end except its next cue; neither an
++ * untimed song nor an unbounded outro may create a speculative interlude. */
++export const getLyricsInterludes = (
++    lines: Pick<LineData, 'time' | 'duration' | 'isRest'>[],
++): LyricsInterlude[] => {
++    const gaps: LyricsInterlude[] = [];
++    let lastEnd = 0;
++    for (const [index, line] of lines.entries()) {
++        if (line.isRest || !Number.isFinite(line.time)) continue;
++        if (line.time - lastEnd >= MIN_INTERLUDE_SECONDS) {
++            gaps.push({ anchorIndex: index, start: lastEnd, end: line.time });
++        }
++        const end = line.duration > 0
++            ? line.time + line.duration
++            : lines[index + 1]?.time ?? Number.POSITIVE_INFINITY;
++        lastEnd = Math.max(lastEnd, end);
++    }
++    return gaps;
++};
++
 +export const getLyricsGapProgress = (
 +    lines: Pick<LineData, 'time' | 'duration' | 'isRest'>[],
 +    time: number,
 +): number | undefined => {
-+    if (getLyricsDisplayPhase(lines, time) !== 'waiting') return undefined;
-+    let start = 0;
-+    let end = Number.POSITIVE_INFINITY;
-+    for (let index = 0; index < lines.length; index += 1) {
-+        const line = lines[index];
-+        if (line.isRest) continue;
-+        if (line.time > time) end = Math.min(end, line.time);
-+        else {
-+            const cueEnd = line.duration > 0
-+                ? line.time + line.duration
-+                : lines[index + 1]?.time ?? Number.POSITIVE_INFINITY;
-+            if (cueEnd <= time) start = Math.max(start, cueEnd);
-+        }
++    const gap = getLyricsInterludes(lines).find(({ start, end }) => time >= start && time < end);
++    return gap ? (time - gap.start) / (gap.end - gap.start) : undefined;
++};
++
++// True interludes occupy an independently reserved row between real lyrics.
++// Blank cue rows are not treated as adjacent sung lines.
++const getInterludeCenterY = (data: LyricsData, gap: LyricsInterlude): number => {
++    const next=data.lines[gap.anchorIndex];
++    const previous=data.lines.slice(0,gap.anchorIndex).reverse().find(line=>!line.isRest);
++    return previous
++        ? (previous.position+previous.height+next.position)/2
++        : next.position-data.markerSize/2-Math.max(12,data.markerSize*.65);
++};
++
++const updateInterludeMarker = (lyricsData: LyricsData, time: number): LyricsInterlude | undefined => {
++    const { container, interludes, marker, markerPath, markerTrack, markerCenterX, markerSize } = lyricsData;
++    const gap = marker && markerPath && markerTrack
++        ? interludes.find(({ start, end }) => time >= start && time < end)
++        : undefined;
++    if (!gap || !marker || !markerPath || !markerTrack) {
++        delete container.dataset.lyricsGap;
++        container.style.removeProperty('--lyrics-gap-progress');
++        return undefined;
 +    }
-+    if (!Number.isFinite(end) || end <= start) return undefined;
-+    return Math.max(0, Math.min(1, (time - start) / (end - start)));
++    container.dataset.lyricsGap = 'true';
++    container.style.setProperty('--lyrics-gap-progress', `${(time - gap.start) / (gap.end - gap.start) * 100}%`);
++    marker.style.left = `${markerCenterX}px`;
++    marker.style.top = `${getInterludeCenterY(lyricsData,gap)+markerSize/2}px`;
++    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
++    const frame = getDmsWavyProgress((time - gap.start) / (gap.end - gap.start), time - gap.start, gap.end - gap.start, markerSize, reduced);
++    markerPath.setAttribute('d', frame.progressPath);
++    markerTrack.setAttribute('d', frame.trackPath);
++    return gap;
 +};
 +
  export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions): number => {
      const now = Date.now();
      const {
-@@ -514,9 +563,6 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+@@ -514,9 +659,6 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
      } = opts;
      const { eventCreationTime, lyricsData, onLineActive, scrollContainer } = opts;
  
@@ -5384,34 +5684,39 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
  
      const currentTimeSec = currentTimeMs / 1000;
      const timeJumped =
-@@ -575,8 +621,22 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+@@ -575,8 +717,19 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
      const { lineIdPrefix, lines, syncType } = lyricsData;
      const isLineSyncMode = lineIdPrefix === 'lyric';
      if (syncType === 'none') {
 +        delete lyricsData.container.dataset.lyricsPhase;
++        delete lyricsData.container.dataset.lyricsGap;
          return -1;
      }
 +    const phase = getLyricsDisplayPhase(lines, playbackTimeSec);
 +    if (lyricsData.container.dataset.lyricsPhase !== phase) {
 +        lyricsData.container.dataset.lyricsPhase = phase;
 +    }
-+    const gapProgress = phase === 'waiting' ? getLyricsGapProgress(lines, playbackTimeSec) : undefined;
-+    if (gapProgress === undefined) {
-+        delete lyricsData.container.dataset.lyricsGap;
-+        lyricsData.container.style.removeProperty('--lyrics-gap-progress');
-+    } else {
-+        lyricsData.container.dataset.lyricsGap = 'true';
-+        lyricsData.container.style.setProperty('--lyrics-gap-progress', `${gapProgress * 100}%`);
-+    }
-+    lyricsData.container.dataset.lyricsPlaying = isPlaying ? 'true' : 'false';
++    const hadInterlude = lyricsData.container.dataset.lyricsGap === 'true';
++    const interlude = updateInterludeMarker(lyricsData, playbackTimeSec);
++    if (hadInterlude !== Boolean(interlude)) state.scroll.pendingScroll = true;
++    const playingAttribute=isPlaying?'true':'false';
++    if(lyricsData.container.dataset.lyricsPlaying!==playingAttribute) lyricsData.container.dataset.lyricsPlaying=playingAttribute;
  
      const scrollHeight = scrollContainer.getBoundingClientRect().height;
      const activeElems: LineData[] = [];
-@@ -604,9 +664,9 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+@@ -604,9 +757,17 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
  
          const isScrollCandidate = playbackTimeSec >= time - leadTimeSec && isInLineWindow;
  
 -        const isVisuallyActive = isLineSyncMode
++        // Several independently-timed vocal rows can be active at once. In
++        // particular a line-only cue keeps its real interval, not guessed words.
++        for (const row of lineData.voiceRows) {
++            const active = playbackTimeSec >= row.start && playbackTimeSec < row.end;
++            if (active) {if(row.element.dataset.voiceActive!=='true') row.element.dataset.voiceActive='true';}
++            else if (row.element.dataset.voiceActive) delete row.element.dataset.voiceActive;
++        }
++
 +        const isVisuallyActive = !lineData.isRest && (isLineSyncMode
              ? playbackTimeSec >= time && isInLineWindow
 -            : isScrollCandidate;
@@ -5419,25 +5724,76 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
  
          if (isScrollCandidate) {
              activeElems.push(lineData);
-@@ -634,8 +694,17 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
-         if (isLineSyncMode) {
+@@ -631,14 +792,36 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+             }
+         }
+ 
+-        if (isLineSyncMode) {
++        if (isLineSyncMode || (!lineData.hasWordCues&&lineData.wrappedText?.length)) {
              if (isVisuallyActive) {
                  lineData.element.classList.add(LINE_ACTIVE_CLASS);
 +                // Line timestamps describe an interval, not individual words.
 +                // Sweep only across that known interval; the final line has no
 +                // inferred end. Rich-sync lyrics keep their actual word cues.
++                const lineEnd=lineData.duration>0 ? time+lineData.duration : nextTime;
 +                const progress =
-+                    Number.isFinite(nextTime) && nextTime > time
-+                        ? Math.max(0, Math.min(1, (playbackTimeSec - time) / (nextTime - time)))
++                    Number.isFinite(lineEnd) && lineEnd > time
++                        ? Math.max(0, Math.min(1, (playbackTimeSec - time) / (lineEnd - time)))
 +                        : 1;
 +                lineData.element.style.setProperty('--line-sweep-progress', `${progress * 100}%`);
++                for(const wrapped of lineData.wrappedText ?? []){
++                    wrapped.target.dataset.wrappedSweep='true';
++                    wrapped.target.style.setProperty('--wrapped-sweep-background',wrappedSweepBackground(wrapped.rows,progress));
++                }
              } else {
                  lineData.element.classList.remove(LINE_ACTIVE_CLASS);
 +                lineData.element.style.removeProperty('--line-sweep-progress');
++                for(const wrapped of lineData.wrappedText??[]){wrapped.target.removeAttribute('data-wrapped-sweep');wrapped.target.style.removeProperty('--wrapped-sweep-background');}
              }
          }
  
-@@ -792,6 +861,10 @@ export const resetLyricsAnimationDom = (lyricsData: LyricsData | null): void =>
++        for(const part of [...lineData.parts,...lineData.overlayParts]){
++            const wrapped=part.wrappedText;
++            if(!wrapped)continue;
++            const progress=part.duration>0?(interpolatedTimeSec-part.time)/part.duration:Number(interpolatedTimeSec>=part.time);
++            wrapped.target.dataset.wrappedSweep='true';
++            wrapped.target.style.setProperty('--wrapped-sweep-background',wrappedSweepBackground(wrapped.rows,progress,true,part.element.classList.contains('karaoke-rtl')));
++        }
+         if (!isPlaying) {
+             continue;
+         }
+@@ -695,6 +878,13 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+         }
+     }
+ 
++    for (let index=0; index<lines.length; index++) {
++        const line=lines[index].element;
++        if (line.dataset.explicitVoices!=='true') continue;
++        if (index===activeLineIndex && !interlude) {if(line.dataset.voicePromoted!=='true')line.dataset.voicePromoted='true';}
++        else if(line.dataset.voicePromoted) delete line.dataset.voicePromoted;
++    }
++
+     const ss = state.scroll;
+     const scrollPausedByUser = ss.scrollResumeTime >= now;
+     const canAutoscroll = follow && !scrollPausedByUser;
+@@ -709,10 +899,13 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions):
+         if (activeElems.length > 0) {
+             const scrollPosRatio = getFollowScrollPositionRatio(opts.followScrollAlignment);
+             const scrollPosOffset = scrollHeight * scrollPosRatio;
+-            const lastActive = activeElems[activeElems.length - 1];
+-            const useLastActiveOnly = newLyricSelected || activeElems.length > 1;
++            // During a real instrumental rest, follow the upcoming text and
++            // its indicator together; do not activate or recolor the next lyric.
++            const lastActive = interlude ? lines[interlude.anchorIndex] : activeElems[activeElems.length - 1];
++            const simultaneous = !interlude && activeElems.filter(line => line.voiceRows.some(row => playbackTimeSec >= row.start && playbackTimeSec < row.end)).length > 1;
++            const useLastActiveOnly = !simultaneous && (Boolean(interlude) || newLyricSelected || activeElems.length > 1);
+             const scrollLines = useLastActiveOnly ? [lastActive] : activeElems;
+-            const positions = scrollLines
++            const positions = interlude ? [getInterludeCenterY(lyricsData,interlude)] : scrollLines
+                 .filter(
+                     (lineData, index) =>
+                         playbackTimeSec <
+@@ -792,7 +985,12 @@ export const resetLyricsAnimationDom = (lyricsData: LyricsData | null): void =>
          return;
      }
  
@@ -5446,13 +5802,105 @@ index 384865cea250b1ad1af82509a160cb5eb45879b6..b8f93c9b32d8a4ee713124e07b4587e8
 +    delete lyricsData.container.dataset.lyricsGap;
 +    lyricsData.container.style.removeProperty('--lyrics-gap-progress');
      for (const line of lyricsData.lines) {
++        for (const row of line.voiceRows) delete row.element.dataset.voiceActive;
          line.element.classList.remove(
              LINE_ACTIVE_CLASS,
+             LINE_ANIMATING_CLASS,
+diff --git a/src/renderer/features/lyrics/karaoke-lyric-line.module.css b/src/renderer/features/lyrics/karaoke-lyric-line.module.css
+index 8392154dc76cf6656cbfba6136a3d1ecb151ec39..971522956b89c6742a241cc6f4a6f47e68e7001b 100644
+--- a/src/renderer/features/lyrics/karaoke-lyric-line.module.css
++++ b/src/renderer/features/lyrics/karaoke-lyric-line.module.css
+@@ -13,7 +13,6 @@
+     transition:
+         opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+         transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+-    will-change: opacity, transform;
+ }
+ 
+ .karaoke-line:global(.lyrics-line-active),
+diff --git a/src/renderer/features/lyrics/karaoke-lyric-line.tsx b/src/renderer/features/lyrics/karaoke-lyric-line.tsx
+index 9052356b07aefcb09a65130249b66beae8e9ec19..466bb4bc8ac8431debdccfaeebb823accc70964b 100644
+--- a/src/renderer/features/lyrics/karaoke-lyric-line.tsx
++++ b/src/renderer/features/lyrics/karaoke-lyric-line.tsx
+@@ -3,6 +3,7 @@ import { ComponentPropsWithoutRef, memo, useMemo } from 'react';
+ 
+ import styles from './karaoke-lyric-line.module.css';
+ 
++import { getArtworkVoiceColor, getVoiceAlignment } from '/@/renderer/features/lyrics/api/voice-colors';
+ import { testRtl } from '/@/renderer/features/lyrics/api/lyrics-rtl';
+ import { splitWordCues } from '/@/renderer/features/lyrics/api/split-word-cue';
+ import { sanitize } from '/@/renderer/utils/sanitize';
+@@ -17,6 +18,8 @@ const hasFuriganaHtml = (text: string): boolean => FURIGANA_HTML_RE.test(text);
+ 
+ interface KaraokeLyricLineProps extends ComponentPropsWithoutRef<'div'> {
+     agents?: LyricAgent[];
++    voiceOrder?: string[];
++    centered?: boolean;
+     alignment: 'center' | 'left' | 'right';
+     cueLines: SyncedCueLine[];
+     extraOverlays?: Array<{
+@@ -94,6 +97,7 @@ const renderWordSpans = (
+                     isZeroDuration: false,
+                 })}
+                 dangerouslySetInnerHTML={{ __html: sanitize(cueLine.value) }}
++                data-voice-line-only={isOverlay ? undefined : 'true'}
+                 data-lyric-time={cueLine.startMs}
+             />
+         );
+@@ -171,6 +175,8 @@ const hasSyncedOverlayCueLines = (cueLines: null | SyncedCueLine[] | undefined):
+ export const KaraokeLyricLine = memo(
+     ({
+         agents,
++        voiceOrder = [],
++        centered = false,
+         alignment,
+         className,
+         cueLines,
+@@ -206,20 +212,29 @@ export const KaraokeLyricLine = memo(
+             <Box
+                 className={clsx(styles.karaokeLine, 'karaoke-line', className)}
+                 style={style}
++                data-explicit-voices={cueLines.some(c=>c.agentId && agents?.some(a=>a.id===c.agentId) || c.background) ? "true" : undefined}
+                 {...props}
+             >
+                 <Stack align="stretch" gap={0} w="100%">
+                     {cueLines.map((cueLine, cueLineIndex) => {
+                         const agent = agents?.find((entry) => entry.id === cueLine.agentId);
+-                        const isBackground = agent?.role === 'bg' || agent?.role === 'group';
++                        const isBackground = cueLine.background === true || agent?.role === 'bg';
++                        const voiceHue = getArtworkVoiceColor(voiceOrder, agents, cueLine.agentId);
++                        const rtl = /^[\s\p{P}]*[\u0590-\u08ff]/u.test(cueLine.value);
++                        const voiceAlign=centered ? 'center' : getVoiceAlignment(voiceOrder,cueLine.agentId,rtl);
+                         const romajiCueLine = romajiCueLines?.[cueLineIndex];
+                         const pronunciationCueLine = pronunciationCueLines?.[cueLineIndex];
+                         const translationCueLine = translationCueLines?.[cueLineIndex];
+ 
+                         return (
+                             <div
+-                                className={styles.agentLine}
++                                className={clsx(styles.agentLine, "dms-voice-row")}
++                                data-voice-background={isBackground ? "true" : undefined}
++                                data-voice-align={voiceAlign}
+                                 data-agent-role={agent?.role}
++                                data-voice-start={cueLine.startMs / 1000}
++                                data-voice-end={cueLine.endMs / 1000}
++                                style={voiceHue ? { '--lyrics-voice-hue': voiceHue } as React.CSSProperties : undefined}
+                                 key={`${cueLine.index}-${cueLineIndex}`}
+                             >
+                                 <span
 diff --git a/src/renderer/features/lyrics/lyric-line.module.css b/src/renderer/features/lyrics/lyric-line.module.css
-index 3cf21c64144d5ccb0dd0cbd493f81967a6a20ad0..7ea95fd3deae8465b23317708b9812427976b545 100644
+index 3cf21c64144d5ccb0dd0cbd493f81967a6a20ad0..9d15ffe19d283b71a147b83c94e4f93344db6f2a 100644
 --- a/src/renderer/features/lyrics/lyric-line.module.css
 +++ b/src/renderer/features/lyrics/lyric-line.module.css
-@@ -37,3 +37,28 @@
+@@ -10,7 +10,6 @@
+     transition:
+         opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+         transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+-    will-change: opacity, transform;
+ }
+ 
+ .lyric-line:global(.lyrics-line-active),
+@@ -37,3 +36,39 @@
      font-size: 0.8em;
      font-weight: 600;
  }
@@ -5481,8 +5929,19 @@ index 3cf21c64144d5ccb0dd0cbd493f81967a6a20ad0..7ea95fd3deae8465b23317708b981242
 +        background-image: none;
 +    }
 +}
++
++.primary-text {
++    width:fit-content;
++    max-width:100%;
++    align-self:var(--lyrics-text-align,center);
++}
++.primary-text[data-wrapped-sweep="true"] {
++    background:var(--wrapped-sweep-background)!important;
++    background-clip:text!important;
++    -webkit-background-clip:text!important;
++}
 diff --git a/src/renderer/features/lyrics/lyric-line.tsx b/src/renderer/features/lyrics/lyric-line.tsx
-index 3553d27e8c8f33b33a054d46f4b8510b925af226..aabbe37759125b4551ae34327714ce5048cc2121 100644
+index 3553d27e8c8f33b33a054d46f4b8510b925af226..aa8ec02f1c722a2745c9f9f4a9cc722ce81d1f3b 100644
 --- a/src/renderer/features/lyrics/lyric-line.tsx
 +++ b/src/renderer/features/lyrics/lyric-line.tsx
 @@ -31,6 +31,7 @@ export const LyricLine = memo(
@@ -5493,13 +5952,14 @@ index 3553d27e8c8f33b33a054d46f4b8510b925af226..aabbe37759125b4551ae34327714ce50
              }),
              [fontSize, alignment],
          );
-@@ -39,7 +40,11 @@ export const LyricLine = memo(
+@@ -39,7 +40,12 @@ export const LyricLine = memo(
              <Box className={clsx(styles.lyricLine, className)} style={style} {...props}>
                  <Stack gap={0}>
                      {lines.map((line, index) => (
 -                        <span dangerouslySetInnerHTML={{ __html: sanitize(line) }} key={index} />
 +                        <span
 +                            className={styles.primaryText}
++                            data-lyric-line-text="true"
 +                            dangerouslySetInnerHTML={{ __html: sanitize(line) }}
 +                            key={index}
 +                        />
@@ -5507,7 +5967,7 @@ index 3553d27e8c8f33b33a054d46f4b8510b925af226..aabbe37759125b4551ae34327714ce50
                      {romajiText && (
                          <span
 diff --git a/src/renderer/features/lyrics/lyrics-actions.module.css b/src/renderer/features/lyrics/lyrics-actions.module.css
-index e18013f73366ba213075d88d7752a8e36bf54214..e1ef3e504abd37e37ba91c02cb7829fa20aea000 100644
+index e18013f73366ba213075d88d7752a8e36bf54214..e124310801b8d21a0e18778e631fd68255999b82 100644
 --- a/src/renderer/features/lyrics/lyrics-actions.module.css
 +++ b/src/renderer/features/lyrics/lyrics-actions.module.css
 @@ -1,6 +1,6 @@
@@ -5528,15 +5988,49 @@ index e18013f73366ba213075d88d7752a8e36bf54214..e1ef3e504abd37e37ba91c02cb7829fa
  }
  
  .controls-row {
+@@ -37,3 +36,25 @@
+     min-width: 0;
+     text-align: left;
+ }
++
++.bottom-size-control {
++    position:absolute;
++    z-index:100;
++    right:12px;
++    bottom:12px;
++    pointer-events:auto;
++}
++.size-panel {
++    position:absolute;
++    bottom:calc(100% + 8px);
++    right:0;
++    display:flex;
++    flex-direction:column;
++    gap:4px;
++    padding:8px;
++    width:max-content;
++    background:var(--theme-colors-background);
++    border:1px solid color-mix(in srgb,var(--theme-colors-foreground) 15%,transparent);
++    border-radius:12px;
++    box-shadow:0 6px 24px #0005;
++}
 diff --git a/src/renderer/features/lyrics/lyrics-actions.tsx b/src/renderer/features/lyrics/lyrics-actions.tsx
-index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b426b06c1 100644
+index f3442026d3a4bdc73fc1fc329198f23f59bf2176..e5bb61887dab894e7154a79ac4b620294160b9c9 100644
 --- a/src/renderer/features/lyrics/lyrics-actions.tsx
 +++ b/src/renderer/features/lyrics/lyrics-actions.tsx
-@@ -7,16 +7,13 @@ import styles from './lyrics-actions.module.css';
+@@ -1,22 +1,20 @@
+ import isElectron from 'is-electron';
+-import { useMemo } from 'react';
++import { useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ 
+ import styles from './lyrics-actions.module.css';
+ 
  import { openLyricSearchModal } from '/@/renderer/features/lyrics/components/lyrics-search-form';
- import { useLyricsSettings, usePlayerSong } from '/@/renderer/store';
+-import { useLyricsSettings, usePlayerSong } from '/@/renderer/store';
++import { useLyricsDisplaySettings, useLyricsSettings, usePlayerSong, useSettingsStore, useSettingsStoreActions } from '/@/renderer/store';
  import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
--import { Button } from '/@/shared/components/button/button';
+ import { Button } from '/@/shared/components/button/button';
  import { DropdownMenu } from '/@/shared/components/dropdown-menu/dropdown-menu';
  import { Group } from '/@/shared/components/group/group';
  import { AppIcon } from '/@/shared/components/icon/icon';
@@ -5549,7 +6043,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
  import { LyricsKind, LyricsOverride } from '/@/shared/types/domain-types';
  
  export type OverlayLayerToggle = {
-@@ -29,13 +26,11 @@ interface LyricsActionsProps {
+@@ -29,13 +27,11 @@ interface LyricsActionsProps {
      hasLyrics: boolean;
      index: number;
      languages: { label: string; value: string }[];
@@ -5563,7 +6057,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
      overlayLayers?: OverlayLayerToggle[];
      setIndex: (idx: number) => void;
      settingsKey?: string;
-@@ -70,13 +65,11 @@ export const LyricsActions = ({
+@@ -70,13 +66,11 @@ export const LyricsActions = ({
      hasLyrics,
      index,
      languages,
@@ -5577,7 +6071,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
      overlayLayers = [],
      setIndex,
      visibleOverlayKeys = new Set(),
-@@ -85,10 +78,6 @@ export const LyricsActions = ({
+@@ -85,10 +79,6 @@ export const LyricsActions = ({
      const currentSong = usePlayerSong();
      const { sources } = useLyricsSettings();
  
@@ -5588,7 +6082,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
      const isActionsDisabled = !currentSong;
      const isDesktop = isElectron();
      const hasServerTranslationLayer = overlayLayers.some((layer) => layer.kind === 'translation');
-@@ -126,14 +115,10 @@ export const LyricsActions = ({
+@@ -126,14 +116,10 @@ export const LyricsActions = ({
          ? `${t('page.fullscreenPlayer.lyricLanguage')}: ${selectedLanguage.label}`
          : t('page.fullscreenPlayer.lyricLanguage');
  
@@ -5605,7 +6099,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
              <DropdownMenu.Target>
                  <ActionIcon
                      aria-label={languageTooltip}
-@@ -187,7 +172,7 @@ export const LyricsActions = ({
+@@ -187,7 +173,7 @@ export const LyricsActions = ({
  
      const extraLayersPopover =
          extraOverlayLayers.length > 0 && onToggleOverlayLayer ? (
@@ -5614,7 +6108,7 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
                  <Popover.Target>
                      <ActionIcon
                          aria-label={t('page.fullscreenPlayer.lyricLayers')}
-@@ -231,92 +216,29 @@ export const LyricsActions = ({
+@@ -231,93 +217,51 @@ export const LyricsActions = ({
  
      return (
          <div className={styles.root}>
@@ -5730,6 +6224,28 @@ index f3442026d3a4bdc73fc1fc329198f23f59bf2176..7724ca4548a0c9c7a99d79c68118dd6b
              </Group>
          </div>
      );
+ };
++
++/** Bottom lyric size control deliberately stays inside the fullscreen lyric
++ * panel instead of depending on a portal outside its stacking/clip context.
++ * The persisted context setting is independent of playback timestamps. */
++export const LyricsTextSizeControl = ({settingsKey='default'}:{settingsKey?:string}) => {
++    const {t}=useTranslation();
++    const [opened,setOpened]=useState(false);
++    const display=useLyricsDisplaySettings(settingsKey);
++    const allDisplay=useSettingsStore(state=>state.lyricsDisplay);
++    const {setSettings}=useSettingsStoreActions();
++    const label=t('page.fullscreenPlayer.lyricTextSize');
++    const change=(fontSize:number)=>{setSettings({lyricsDisplay:{...allDisplay,[settingsKey]:{...display,fontSize}}});setOpened(false);};
++    return <div className={styles.bottomSizeControl} onKeyDown={e=>{if(e.key==='Escape')setOpened(false);}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setOpened(false);}}>
++        <ActionIcon aria-label={label} aria-expanded={opened} onClick={()=>setOpened(x=>!x)} size="sm" variant="subtle">
++            <span style={{fontWeight:600,fontSize:13,lineHeight:1}}>Aa</span>
++        </ActionIcon>
++        {opened&&<div className={styles.sizePanel} role="group" aria-label={label}>
++            {[18,24,30,38,48].map(size=><Button key={size} size="compact-sm" variant={display.fontSize===size?'light':'subtle'} onClick={()=>change(size)}>{size} px</Button>)}
++        </div>}
++    </div>;
++};
 diff --git a/src/renderer/features/lyrics/lyrics.module.css b/src/renderer/features/lyrics/lyrics.module.css
 index 99714ec5b61e487b19b89c210e215f76135f15c8..c5f40f212e663f0265f84da5b32e0484b998807b 100644
 --- a/src/renderer/features/lyrics/lyrics.module.css
@@ -5752,10 +6268,61 @@ index 99714ec5b61e487b19b89c210e215f76135f15c8..c5f40f212e663f0265f84da5b32e0484
      opacity: 0;
      transition: opacity 0.2s ease-in-out;
 diff --git a/src/renderer/features/lyrics/lyrics.tsx b/src/renderer/features/lyrics/lyrics.tsx
-index b58784280508c63335da72c6cce71c09cd3d00a8..3db2f4338ab6bef16c426f7d587c773a4ecd7cac 100644
+index b58784280508c63335da72c6cce71c09cd3d00a8..44e974f1069448fd88c183028422023f4e034c1e 100644
 --- a/src/renderer/features/lyrics/lyrics.tsx
 +++ b/src/renderer/features/lyrics/lyrics.tsx
-@@ -332,7 +332,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+@@ -28,7 +28,7 @@ import {
+     useRomajiLyrics,
+     useSyncedRomajiLyrics,
+ } from '/@/renderer/features/lyrics/hooks/use-furigana-lyrics';
+-import { LyricsActions } from '/@/renderer/features/lyrics/lyrics-actions';
++import { LyricsActions, LyricsTextSizeControl } from '/@/renderer/features/lyrics/lyrics-actions';
+ import { SynchronizedKaraokeLyrics } from '/@/renderer/features/lyrics/synchronized-karaoke-lyrics';
+ import {
+     SynchronizedLyrics,
+@@ -53,11 +53,12 @@ import { useLocalStorage } from '/@/shared/hooks/use-local-storage';
+ import { LyricsOverride } from '/@/shared/types/domain-types';
+ 
+ type LyricsProps = {
++    centered?: boolean;
+     fadeOutNoLyricsMessage?: boolean;
+     settingsKey?: string;
+ };
+ 
+-export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default' }: LyricsProps) => {
++export const Lyrics = ({ centered=false, fadeOutNoLyricsMessage = true, settingsKey = 'default' }: LyricsProps) => {
+     const currentSong = usePlayerSong();
+     const isRadioActive = useIsRadioActive();
+ 
+@@ -275,8 +276,9 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+             return false;
+         }
+ 
+-        return Array.isArray(displayLyrics.lyrics) && lyricsHasWordCues(displayLyrics.lyrics);
+-    }, [displayLyrics, synced]);
++        return Array.isArray(displayLyrics.lyrics) && (lyricsHasWordCues(displayLyrics.lyrics) ||
++            ((selectedAgents?.length ?? 0) > 1 && displayLyrics.lyrics.some(line => line.cueLines?.some(cue => cue.agentId))));
++    }, [displayLyrics, selectedAgents, synced]);
+ 
+     const syncedLyricsProps = useMemo(() => {
+         if (!displayLyrics) {
+@@ -285,6 +287,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+ 
+         return {
+             ...(displayLyrics as SynchronizedLyricsProps),
++            centered,
+             extraOverlayLyrics: isKaraoke ? extraOverlayLyrics : undefined,
+             offsetMs: displayOffsetMs,
+             pronunciationLyrics: pronunciationLyricsOverlay,
+@@ -299,6 +302,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+             translationLyrics: translationLyricsOverlay,
+         };
+     }, [
++        centered,
+         displayLyrics,
+         displayOffsetMs,
+         enableRomaji,
+@@ -332,7 +336,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
  
              queryClient.setQueryData<LyricsQueryResult>(lyricsKey, (prev) => {
                  if (!prev) return prev;
@@ -5764,7 +6331,7 @@ index b58784280508c63335da72c6cce71c09cd3d00a8..3db2f4338ab6bef16c426f7d587c773a
                  if (Array.isArray(prev.local) && prev.local.length > 0) {
                      const idx = Math.min(indexToUse, prev.local.length - 1);
                      updated.local = [...prev.local];
-@@ -505,7 +505,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+@@ -505,7 +509,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
      }, [currentOffsetMs, isLyricsDisabled, lyrics, synced]);
  
      const handleOpenSettings = () => {
@@ -5773,7 +6340,21 @@ index b58784280508c63335da72c6cce71c09cd3d00a8..3db2f4338ab6bef16c426f7d587c773a
      };
  
      return (
-@@ -576,7 +576,6 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+@@ -558,6 +562,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+                                 ) : (
+                                     <UnsynchronizedLyrics
+                                         {...(displayLyrics as UnsynchronizedLyricsProps)}
++                                        centered={centered}
+                                         romajiLyrics={
+                                             enableRomaji
+                                                 ? (romajiConvertedLyrics as UnsynchronizedLyricsProps['romajiLyrics'])
+@@ -571,12 +576,12 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+                         )}
+                     </AnimatePresence>
+                 )}
++                <LyricsTextSizeControl settingsKey={settingsKey} />
+                 <div className={styles.actionsContainer}>
+                     <LyricsActions
                          hasLyrics={!!displayLyrics}
                          index={indexToUse}
                          languages={languages}
@@ -5781,7 +6362,7 @@ index b58784280508c63335da72c6cce71c09cd3d00a8..3db2f4338ab6bef16c426f7d587c773a
                          onExportLyrics={handleExportLyrics}
                          onRemoveLyric={handleOnRemoveLyric}
                          onSearchOverride={handleOnSearchOverride}
-@@ -586,7 +585,6 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
+@@ -586,7 +591,6 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default'
                                  ? handleOnTranslateLyric
                                  : undefined
                          }
@@ -5790,15 +6371,35 @@ index b58784280508c63335da72c6cce71c09cd3d00a8..3db2f4338ab6bef16c426f7d587c773a
                          setIndex={setIndex}
                          settingsKey={settingsKey}
 diff --git a/src/renderer/features/lyrics/styles/karaoke-animation.css b/src/renderer/features/lyrics/styles/karaoke-animation.css
-index a6c1f671aab40299428f9f5965f360b29ee836aa..038b9a8849be499cbc54bd3b1bc70ef6cba499ef 100644
+index a6c1f671aab40299428f9f5965f360b29ee836aa..d7e96468489d16c566be50772c95e33986c6748a 100644
 --- a/src/renderer/features/lyrics/styles/karaoke-animation.css
 +++ b/src/renderer/features/lyrics/styles/karaoke-animation.css
+@@ -33,7 +33,7 @@
+     position: relative;
+     display: inline-block;
+     max-width: 100%;
+-    color: rgb(from var(--theme-colors-foreground) r g b / var(--lyric-opacity, 0.3));
++    color: rgb(from var(--lyrics-voice-color, var(--theme-colors-foreground)) r g b / var(--lyric-opacity, 0.3));
+     overflow-wrap: break-word;
+     white-space: pre-wrap;
+ }
+@@ -58,8 +58,8 @@
+ }
+ 
+ .karaoke-word.karaoke-bg-vocal {
+-    font-size: 0.675em;
+-    font-weight: 400;
++    font-size: 0.8em;
++    font-weight: 500;
+ }
+ 
+ .karaoke-word.karaoke-overlay-word {
 @@ -94,7 +94,7 @@
      pointer-events: none;
      background-image: linear-gradient(
          90deg,
 -        var(--theme-colors-foreground) calc(100% * var(--lyric-transition-amount-start)),
-+        var(--lyrics-active-color, var(--theme-colors-foreground)) calc(100% * var(--lyric-transition-amount-start)),
++        var(--lyrics-voice-color, var(--lyrics-active-color, var(--theme-colors-foreground))) calc(100% * var(--lyric-transition-amount-start)),
          #0000 calc(100% * var(--lyric-transition-amount-end) + 1px)
      );
      background-clip: text;
@@ -5807,22 +6408,61 @@ index a6c1f671aab40299428f9f5965f360b29ee836aa..038b9a8849be499cbc54bd3b1bc70ef6
      background-image: linear-gradient(
          270deg,
 -        var(--theme-colors-foreground) calc(100% * var(--lyric-transition-amount-start)),
-+        var(--lyrics-active-color, var(--theme-colors-foreground)) calc(100% * var(--lyric-transition-amount-start)),
++        var(--lyrics-voice-color, var(--lyrics-active-color, var(--theme-colors-foreground))) calc(100% * var(--lyric-transition-amount-start)),
          #0000 calc(100% * var(--lyric-transition-amount-end) + 1px)
      );
  }
+@@ -167,3 +167,38 @@
+ .karaoke-word ruby rp {
+     display: none;
+ }
++
++/* Voice identity changes only the hue; actual per-word clocks remain untouched.
++   Mix subtly with artwork and foreground for light/dark theme contrast. */
++.dms-lyrics [style*="--lyrics-voice-hue"] {
++    --lyrics-voice-color: var(--lyrics-voice-hue);
++}
++.dms-lyrics [data-voice-active="true"] .karaoke-word[data-voice-line-only="true"] {
++    color: var(--lyrics-voice-color, var(--lyrics-active-color, var(--theme-colors-foreground)));
++}
++
++/* Explicit duet/backing cues: DMS 2.1.2 lane geometry (MIT LyricsController.qml,
++   LyricsLine.qml). Group height is stable; each still-singing backing row keeps
++   its own visual weight as the next main line moves into focus. */
++.dms-lyrics .karaoke-line[data-explicit-voices="true"] {opacity:1!important;transform:none!important;}
++.dms-lyrics[data-lyrics-gap="true"] .karaoke-line[data-explicit-voices="true"] {opacity:.2!important;}
++.dms-lyrics .dms-voice-row {transition: opacity .48s cubic-bezier(.25,.3,.13,1), transform .54s cubic-bezier(.25,.3,.13,1);}
++.dms-lyrics [data-explicit-voices="true"] .dms-voice-row {opacity:.4;transform:scale(.8);--lyric-opacity:.35;}
++.dms-lyrics [data-explicit-voices="true"][data-voice-promoted="true"] .dms-voice-row {opacity:1;transform:none;}
++.dms-lyrics [data-explicit-voices="true"] .dms-voice-row[data-voice-active="true"] {opacity:1;}
++.dms-lyrics [data-explicit-voices="true"] .dms-voice-row[data-voice-active="true"][data-voice-background="true"] {transform:none;}
++.dms-lyrics .dms-voice-row[data-voice-align="left"] {text-align:left;transform-origin:left center;}
++.dms-lyrics .dms-voice-row[data-voice-align="right"] {text-align:right;transform-origin:right center;}
++.dms-lyrics .dms-voice-row[data-voice-align="center"] {text-align:center;transform-origin:center;}
++.dms-lyrics .dms-voice-row[data-voice-background="true"] {margin-block-start:.12em;}
++@media (prefers-reduced-motion:reduce) {.dms-lyrics .dms-voice-row {transition:none;}}
++
++.karaoke-word-highlight[data-wrapped-sweep="true"] {
++    background:var(--wrapped-sweep-background)!important;
++    background-clip:text!important;
++    opacity:1!important;
++    transition:none!important;
++}
++
++/* Fullscreen: gentle 1–2 px size contrast, never a lateral drift. */
++.dms-lyrics-centered [data-explicit-voices="true"]:not([data-voice-promoted="true"]) .dms-voice-row:not([data-voice-background="true"][data-voice-active="true"]) {transform:scale(var(--lyric-scale,.96));}
 diff --git a/src/renderer/features/lyrics/styles/synchronized-lyrics-animation.css b/src/renderer/features/lyrics/styles/synchronized-lyrics-animation.css
-index d18be2f08f4a0e2f18a4e0dd75055548d936571f..ed900c8cb387eeca746e278b3525afdde47579d0 100644
+index d18be2f08f4a0e2f18a4e0dd75055548d936571f..5f5ab70f06a61eee6b7db7ae1eafba77f0e409be 100644
 --- a/src/renderer/features/lyrics/styles/synchronized-lyrics-animation.css
 +++ b/src/renderer/features/lyrics/styles/synchronized-lyrics-animation.css
-@@ -13,3 +13,63 @@
+@@ -13,3 +13,68 @@
  .synchronized-lyrics .lyric-line:hover {
      opacity: 1 !important;
  }
 +
 +/* A calm, art-tinted listening view. Timing stays in the player clock. */
 +.dms-lyrics {
-+    --lyrics-active-color: color-mix(in srgb, var(--theme-colors-foreground) 78%, var(--lyrics-art-color, var(--theme-colors-foreground)) 22%);
++    --lyrics-active-color: var(--lyrics-art-color, var(--theme-colors-foreground));
 +    position: relative;
 +}
 +
@@ -5836,51 +6476,56 @@ index d18be2f08f4a0e2f18a4e0dd75055548d936571f..ed900c8cb387eeca746e278b3525afdd
 +                color 300ms ease;
 +}
 +
-+.dms-lyrics[data-lyrics-phase="waiting"] :is(.lyric-line, .karaoke-line) {
++.dms-lyrics[data-lyrics-gap="true"] :is(.lyric-line, .karaoke-line) {
 +    opacity: 0.20 !important;
 +    transform: scale(var(--lyric-scale, 0.94));
 +}
 +
-+/* Circular elapsed-time indicator; it is driven by the playback position,
-+   not by an independent animation, so seeking and pausing remain exact. */
-+.dms-lyrics::before {
-+    content: "";
-+    position: sticky;
-+    top: 43%;
-+    z-index: 2;
-+    width: 2rem;
-+    height: 2rem;
-+    margin-inline: auto;
-+    margin-bottom: -2rem;
-+    flex: 0 0 2rem;
-+    display: block;
-+    pointer-events: none;
-+    background: conic-gradient(
-+        var(--lyrics-active-color, var(--theme-colors-foreground)) var(--lyrics-gap-progress, 0%),
-+        color-mix(in srgb, var(--lyrics-active-color, var(--theme-colors-foreground)) 14%, transparent) 0
-+    );
-+    border-radius: 50%;
-+    mask-image: radial-gradient(circle closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
-+    opacity: 0;
-+    transform: translateY(5px);
-+    transition: opacity 280ms ease, transform 280ms ease;
++/* Determinate DMS-style progress: fixed start, a traveling radial wave and a trimmed remaining track.
++   Reserve space only at confirmed long rests, never move the text when the
++   indicator appears or disappears. The engine aligns it to the next lyric. */
++.dms-lyrics [data-lyrics-interlude-rest] {display:none!important;}
++.dms-lyrics [data-lyrics-interlude-anchor] {
++    margin-block-start: calc(clamp(22px,var(--lyrics-marker-size,29px),58px) * 1.7);
 +}
 +
-+.dms-lyrics[data-lyrics-phase="waiting"][data-lyrics-gap="true"]::before {
-+    opacity: 0.85;
-+    transform: translateY(0);
++.dms-lyrics .lyrics-interlude-marker {
++    position: absolute;
++    z-index: 2;
++    width: clamp(22px, var(--lyrics-marker-size,29px), 58px);
++    aspect-ratio: 1;
++    pointer-events: none;
++    overflow: visible;
++    color: var(--lyrics-art-color, var(--theme-colors-primary-filled, #51b7a4));
++    opacity: 0;
++    transform: translate(-50%, -100%);
++    transition: opacity 240ms ease;
 +}
++
++.dms-lyrics[data-lyrics-gap="true"] .lyrics-interlude-marker {
++    opacity: 0.95;
++}
++
++.dms-lyrics .lyrics-interlude-track { opacity: 0.35; }
++.dms-lyrics .lyrics-interlude-stroke { opacity: 1; }
 +
 +@media (prefers-reduced-motion: reduce) {
-+    .dms-lyrics::before,
++    .dms-lyrics .lyrics-interlude-marker {
++        transition: none;
++    }
 +    .dms-lyrics :is(.lyric-line, .karaoke-line) {
 +        animation: none !important;
 +        transition: none;
 +        transform: none;
 +    }
 +}
++
++/* Reserve scrollbar space symmetrically; the glyph rows and SVG must share
++   the viewport's true central axis even with a non-overlay scrollbar. */
++.dms-lyrics-centered {scrollbar-gutter:stable both-edges;}
++.dms-lyrics-centered :is(.lyric-line,.karaoke-line,.dms-voice-row) {transform-origin:center center!important;}
 diff --git a/src/renderer/features/lyrics/synchronized-karaoke-lyrics.tsx b/src/renderer/features/lyrics/synchronized-karaoke-lyrics.tsx
-index 674c35be6243b50028d9097c49d34fb84eb28f6d..c4127429801e44ac612b7cb7524db80e87082705 100644
+index 674c35be6243b50028d9097c49d34fb84eb28f6d..c4d0ffb0cf9cb8681eb6de7a6a9bc3a9bd00a1e1 100644
 --- a/src/renderer/features/lyrics/synchronized-karaoke-lyrics.tsx
 +++ b/src/renderer/features/lyrics/synchronized-karaoke-lyrics.tsx
 @@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
@@ -5891,19 +6536,144 @@ index 674c35be6243b50028d9097c49d34fb84eb28f6d..c4127429801e44ac612b7cb7524db80e
  import {
      findOverlayLineByTime,
      getLyricLineStartMs,
-@@ -340,6 +341,7 @@ export const SynchronizedKaraokeLyrics = ({
+@@ -18,6 +19,7 @@ import {
+     LYRICS_SCROLL_CONTAINER_ID,
+     useSynchronizedLyricsBase,
+ } from '/@/renderer/features/lyrics/hooks/use-synchronized-lyrics-base';
++import { getLeadVoiceOrder } from '/@/renderer/features/lyrics/api/voice-colors';
+ import { KaraokeLyricLine } from '/@/renderer/features/lyrics/karaoke-lyric-line';
+ import { LyricLine } from '/@/renderer/features/lyrics/lyric-line';
+ import { subscribePlayerStatus, usePlayerStoreBase } from '/@/renderer/store';
+@@ -31,6 +33,7 @@ import { PlayerStatus } from '/@/shared/types/types';
+ 
+ export interface SynchronizedKaraokeLyricsProps extends Omit<FullLyricsMetadata, 'lyrics'> {
+     agents?: LyricAgent[];
++    centered?: boolean;
+     extraOverlayLyrics?: SynchronizedLyricsData[];
+     lyrics: SynchronizedLyricsData;
+     offsetMs?: number;
+@@ -51,6 +54,7 @@ const PREVIEW_GAP = 20;
+ export const SynchronizedKaraokeLyrics = ({
+     agents,
+     artist,
++    centered=false,
+     extraOverlayLyrics,
+     lyrics,
+     name,
+@@ -83,10 +87,11 @@ export const SynchronizedKaraokeLyrics = ({
+ 
+     const effectiveFontSize = preview ? PREVIEW_FONT_SIZE : settings.fontSize;
+     const effectiveGap = preview ? PREVIEW_GAP : settings.gap;
+-    const effectivePaddingLeft = preview ? 0 : settings.paddingLeft;
+-    const effectivePaddingRight = preview ? 0 : settings.paddingRight;
++    const effectivePaddingLeft = preview ? 0 : centered ? 6 : settings.paddingLeft;
++    const effectivePaddingRight = preview ? 0 : centered ? 6 : settings.paddingRight;
+ 
+     const normalizedLyrics = useMemo(() => normalizeLyrics(lyrics), [lyrics]);
++    const voiceOrder = useMemo(() => getLeadVoiceOrder(agents, normalizedLyrics), [agents, normalizedLyrics]);
+     const rafRef = useRef<null | number>(null);
+     const statusRef = useRef(usePlayerStoreBase.getState().player.status);
+     const lastSyncedTimeRef = useRef(0);
+@@ -340,6 +345,8 @@ export const SynchronizedKaraokeLyrics = ({
              className={clsx(
                  styles.container,
                  preview && styles.preview,
 +                !preview && 'dms-lyrics',
++                centered && !preview && 'dms-lyrics-centered',
                  'synchronized-karaoke-lyrics overlay-scrollbar',
              )}
              id={LYRICS_SCROLL_CONTAINER_ID}
+@@ -347,7 +354,7 @@ export const SynchronizedKaraokeLyrics = ({
+             onMouseEnter={showScrollbar}
+             onMouseLeave={hideScrollbar}
+             ref={containerRef}
+-            style={{ ...containerStyle, ...style }}
++            style={{ ...containerStyle, ...style, '--lyrics-marker-size': `${Math.round(effectiveFontSize*1.2)}px`, ...(centered?{'--lyric-scale':Math.max(.94,1-1.5/effectiveFontSize),'--lyric-scale-origin':'center'}:{}) } as React.CSSProperties}
+         >
+             <LyricsScrollContent
+                 gap={effectiveGap}
+@@ -357,14 +364,14 @@ export const SynchronizedKaraokeLyrics = ({
+             >
+                 {settings.showProvider && source && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={effectiveFontSize}
+                         text={`${source}`}
+                     />
+                 )}
+                 {settings.showMatch && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={effectiveFontSize}
+                         text={`${name} — ${artist}`}
+                     />
+@@ -405,7 +412,7 @@ export const SynchronizedKaraokeLyrics = ({
+                     if (!rawLine.cueLines?.length) {
+                         return (
+                             <LyricLine
+-                                alignment={settings.alignment}
++                                alignment={centered ? 'center' : settings.alignment}
+                                 className="lyric-line synchronized"
+                                 data-lyric-time={lineStartMs}
+                                 fontSize={effectiveFontSize}
+@@ -421,7 +428,9 @@ export const SynchronizedKaraokeLyrics = ({
+                     return (
+                         <KaraokeLyricLine
+                             agents={agents}
+-                            alignment={settings.alignment}
++                            voiceOrder={voiceOrder}
++                            centered={centered}
++                            alignment={centered ? 'center' : settings.alignment}
+                             className="synchronized"
+                             cueLines={rawLine.cueLines}
+                             data-lyric-time={lineStartMs}
+@@ -444,6 +453,12 @@ export const SynchronizedKaraokeLyrics = ({
+                     );
+                 })}
+             </LyricsScrollContent>
++            {!preview && (
++                <svg className="lyrics-interlude-marker" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
++                    <path className="lyrics-interlude-track" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
++                    <path className="lyrics-interlude-stroke" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
++                </svg>
++            )}
+         </div>
+     );
+ };
 diff --git a/src/renderer/features/lyrics/synchronized-lyrics.tsx b/src/renderer/features/lyrics/synchronized-lyrics.tsx
-index 023d161cdd29970eb724d05d1f12daaa41b32189..b3f28d236570862646f1f4acff22a632521e3a99 100644
+index 023d161cdd29970eb724d05d1f12daaa41b32189..633dedc8b1ae504c86f2dc147f393a0e5f88f0ad 100644
 --- a/src/renderer/features/lyrics/synchronized-lyrics.tsx
 +++ b/src/renderer/features/lyrics/synchronized-lyrics.tsx
-@@ -115,6 +115,8 @@ export const SynchronizedLyrics = ({
+@@ -26,6 +26,7 @@ import {
+ import { PlayerStatus } from '/@/shared/types/types';
+ 
+ export interface SynchronizedLyricsProps extends Omit<FullLyricsMetadata, 'lyrics'> {
++    centered?: boolean;
+     extraOverlayLyrics?: SynchronizedLyricsData[];
+     lyrics: SynchronizedLyricsData;
+     offsetMs?: number;
+@@ -44,6 +45,7 @@ const PREVIEW_GAP = 20;
+ 
+ export const SynchronizedLyrics = ({
+     artist,
++    centered=false,
+     lyrics,
+     name,
+     offsetMs,
+@@ -74,8 +76,8 @@ export const SynchronizedLyrics = ({
+ 
+     const effectiveFontSize = preview ? PREVIEW_FONT_SIZE : settings.fontSize;
+     const effectiveGap = preview ? PREVIEW_GAP : settings.gap;
+-    const effectivePaddingLeft = preview ? 0 : settings.paddingLeft;
+-    const effectivePaddingRight = preview ? 0 : settings.paddingRight;
++    const effectivePaddingLeft = preview ? 0 : centered ? 6 : settings.paddingLeft;
++    const effectivePaddingRight = preview ? 0 : centered ? 6 : settings.paddingRight;
+ 
+     const normalizedLyrics = useMemo(() => normalizeLyrics(lyrics), [lyrics]);
+     const rafRef = useRef<null | number>(null);
+@@ -115,6 +117,8 @@ export const SynchronizedLyrics = ({
          [rebuildLyricsData, reset, tick],
      );
  
@@ -5912,7 +6682,7 @@ index 023d161cdd29970eb724d05d1f12daaa41b32189..b3f28d236570862646f1f4acff22a632
      const stopRaf = useCallback(() => {
          if (rafRef.current !== null) {
              cancelAnimationFrame(rafRef.current);
-@@ -124,6 +126,7 @@ export const SynchronizedLyrics = ({
+@@ -124,6 +128,7 @@ export const SynchronizedLyrics = ({
  
      const startRaf = useCallback(() => {
          stopRaf();
@@ -5920,7 +6690,7 @@ index 023d161cdd29970eb724d05d1f12daaa41b32189..b3f28d236570862646f1f4acff22a632
  
          const runTick = () => {
              if (statusRef.current !== PlayerStatus.PLAYING) {
-@@ -132,7 +135,14 @@ export const SynchronizedLyrics = ({
+@@ -132,7 +137,14 @@ export const SynchronizedLyrics = ({
              }
  
              const timestamp = useTimestampStoreBase.getState().timestamp;
@@ -5936,22 +6706,119 @@ index 023d161cdd29970eb724d05d1f12daaa41b32189..b3f28d236570862646f1f4acff22a632
  
              if (Math.abs(timeInMs - lastSyncedTimeRef.current) > SEEK_DETECT_THRESHOLD_MS) {
                  resumeAutoscroll();
-@@ -252,6 +262,7 @@ export const SynchronizedLyrics = ({
+@@ -252,6 +264,8 @@ export const SynchronizedLyrics = ({
              className={clsx(
                  styles.container,
                  preview && styles.preview,
 +                !preview && 'dms-lyrics',
++                centered && !preview && 'dms-lyrics-centered',
                  'synchronized-lyrics overlay-scrollbar',
              )}
              id={LYRICS_SCROLL_CONTAINER_ID}
-@@ -302,6 +313,7 @@ export const SynchronizedLyrics = ({
-                             alignment={settings.alignment}
+@@ -259,7 +273,7 @@ export const SynchronizedLyrics = ({
+             onMouseEnter={showScrollbar}
+             onMouseLeave={hideScrollbar}
+             ref={containerRef}
+-            style={{ ...containerStyle, ...style }}
++            style={{ ...containerStyle, ...style, '--lyrics-marker-size': `${Math.round(effectiveFontSize*1.2)}px`, ...(centered?{'--lyric-scale':Math.max(.94,1-1.5/effectiveFontSize),'--lyric-scale-origin':'center'}:{}) } as React.CSSProperties}
+         >
+             <LyricsScrollContent
+                 gap={effectiveGap}
+@@ -269,14 +283,14 @@ export const SynchronizedLyrics = ({
+             >
+                 {settings.showProvider && source && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={effectiveFontSize}
+                         text={`${source}`}
+                     />
+                 )}
+                 {settings.showMatch && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={effectiveFontSize}
+                         text={`${name} — ${artist}`}
+                     />
+@@ -299,9 +313,10 @@ export const SynchronizedLyrics = ({
+ 
+                     return (
+                         <LyricLine
+-                            alignment={settings.alignment}
++                            alignment={centered ? 'center' : settings.alignment}
                              className="lyric-line synchronized"
                              data-lyric-time={lineStartMs}
 +                            title="Line-synced lyrics — approximate visual sweep"
                              fontSize={effectiveFontSize}
                              id={`lyric-${idx}`}
                              key={idx}
+@@ -312,6 +327,12 @@ export const SynchronizedLyrics = ({
+                     );
+                 })}
+             </LyricsScrollContent>
++            {!preview && (
++                <svg className="lyrics-interlude-marker" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
++                    <path className="lyrics-interlude-track" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
++                    <path className="lyrics-interlude-stroke" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
++                </svg>
++            )}
+         </div>
+     );
+ };
+diff --git a/src/renderer/features/lyrics/unsynchronized-lyrics.tsx b/src/renderer/features/lyrics/unsynchronized-lyrics.tsx
+index 9b060508d3cf410d127c380c4f38a5ea50badee4..7c3773aff4b939d24685a3ac4832494d2b6b4ec7 100644
+--- a/src/renderer/features/lyrics/unsynchronized-lyrics.tsx
++++ b/src/renderer/features/lyrics/unsynchronized-lyrics.tsx
+@@ -9,6 +9,7 @@ import { useLyricsDisplaySettings, useLyricsSettings } from '/@/renderer/store';
+ import { FullLyricsMetadata } from '/@/shared/types/domain-types';
+ 
+ export interface UnsynchronizedLyricsProps extends Omit<FullLyricsMetadata, 'lyrics'> {
++    centered?: boolean;
+     lyrics: string;
+     preview?: boolean;
+     romajiLyrics?: null | string;
+@@ -21,6 +22,7 @@ const PREVIEW_GAP = 20;
+ 
+ export const UnsynchronizedLyrics = ({
+     artist,
++    centered=false,
+     lyrics,
+     name,
+     preview = false,
+@@ -61,27 +63,27 @@ export const UnsynchronizedLyrics = ({
+             <LyricsScrollContent
+                 bottomScrollPadding="6vh"
+                 gap={settings.gapUnsync}
+-                paddingLeft={preview ? 0 : (displaySettings.paddingLeft ?? 0)}
+-                paddingRight={preview ? 0 : (displaySettings.paddingRight ?? 0)}
++                paddingLeft={preview ? 0 : centered ? 6 : (displaySettings.paddingLeft ?? 0)}
++                paddingRight={preview ? 0 : centered ? 6 : (displaySettings.paddingRight ?? 0)}
+                 preview={preview}
+             >
+                 {settings.showProvider && source && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={settings.fontSizeUnsync}
+                         text={`${source}`}
+                     />
+                 )}
+                 {settings.showMatch && (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         fontSize={settings.fontSizeUnsync}
+                         text={`${name} — ${artist}`}
+                     />
+                 )}
+                 {lines.map((text, idx) => (
+                     <LyricLine
+-                        alignment={settings.alignment}
++                        alignment={centered ? 'center' : settings.alignment}
+                         className="lyric-line unsynchronized"
+                         fontSize={settings.fontSizeUnsync}
+                         id={`lyric-${idx}`}
 diff --git a/src/renderer/features/lyrics/utils/open-lyrics-settings-modal.ts b/src/renderer/features/lyrics/utils/open-lyrics-settings-modal.ts
 index 7d2fa037781b02fafeaf377cb130003f3fccc240..0e2a0ee6264e2e25abc5bd19caa018e8c6412eea 100644
 --- a/src/renderer/features/lyrics/utils/open-lyrics-settings-modal.ts
@@ -5969,8 +6836,131 @@ index 7d2fa037781b02fafeaf377cb130003f3fccc240..0e2a0ee6264e2e25abc5bd19caa018e8
          modal: 'lyricsSettings',
          overlayProps: {
              blur: 0,
+diff --git a/src/renderer/features/player/audio-player/engine/web-player-engine.tsx b/src/renderer/features/player/audio-player/engine/web-player-engine.tsx
+index 91421d359c07bb1f786bce2da296b9164c3dc248..e7e611a20b5e645eb6ddefb3c53d4fcdad1f5c3a 100644
+--- a/src/renderer/features/player/audio-player/engine/web-player-engine.tsx
++++ b/src/renderer/features/player/audio-player/engine/web-player-engine.tsx
+@@ -20,6 +20,8 @@ export interface WebPlayerEngineHandle extends AudioPlayer {
+ }
+ 
+ interface WebPlayerEngineProps {
++    appVolumeGain1?: GainNode|null;
++    appVolumeGain2?: GainNode|null;
+     isMuted: boolean;
+     isTransitioning: boolean;
+     loopPlayer1: boolean;
+@@ -60,6 +62,7 @@ const EMPTY_SOURCE =
+ 
+ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+     const {
++        appVolumeGain1,appVolumeGain2,
+         isMuted,
+         isTransitioning,
+         loopPlayer1,
+@@ -173,6 +176,17 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+ 
+     const volume1 = convertToLogVolume(internalVolume1);
+     const volume2 = convertToLogVolume(internalVolume2);
++    // Keep the output stream at unity and change only software gain within
++    // this app. ReplayGain/DSP remain downstream and crossfade stays per slot.
++    useEffect(()=>{
++        for(const [gain,vol,ref] of [[appVolumeGain1,volume1,player1Ref],[appVolumeGain2,volume2,player2Ref]] as const){
++            if(!gain)continue;
++            const value=isMuted?0:vol;
++            gain.gain.setValueAtTime(value,gain.context.currentTime);
++            const media=ref.current?.getInternalPlayer() as HTMLMediaElement|undefined;
++            if(media)media.dataset.appVolumeGain=String(value);
++        }
++    },[appVolumeGain1,appVolumeGain2,volume1,volume2,isMuted]);
+ 
+     const pauseBothPlayers = useCallback(() => {
+         player1Ref.current?.getInternalPlayer()?.pause();
+@@ -332,7 +346,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+                 height={0}
+                 id="web-player-1"
+                 loop={loopPlayer1}
+-                muted={isMuted}
++                muted={appVolumeGain1?false:isMuted}
+                 onEnded={src1 && !loopPlayer1 ? () => onEndedPlayer1() : undefined}
+                 onError={handleOnError(
+                     player1Ref,
+@@ -347,7 +361,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+                 progressInterval={isTransitioning ? 10 : 250}
+                 ref={player1Ref}
+                 url={src1 || EMPTY_SOURCE}
+-                volume={volume1}
++                volume={appVolumeGain1?1:volume1}
+                 width={0}
+             />
+             <ReactPlayerComponent
+@@ -358,7 +372,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+                 height={0}
+                 id="web-player-2"
+                 loop={loopPlayer2}
+-                muted={isMuted}
++                muted={appVolumeGain2?false:isMuted}
+                 onEnded={src2 && !loopPlayer2 ? () => onEndedPlayer2() : undefined}
+                 onError={handleOnError(
+                     player2Ref,
+@@ -373,7 +387,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
+                 progressInterval={isTransitioning ? 10 : 250}
+                 ref={player2Ref}
+                 url={src2 || EMPTY_SOURCE}
+-                volume={volume2}
++                volume={appVolumeGain2?1:volume2}
+                 width={0}
+             />
+         </div>
+diff --git a/src/renderer/features/player/audio-player/web-player.tsx b/src/renderer/features/player/audio-player/web-player.tsx
+index c6754c7fbdef96a16b5c5e2d9bb660a9971e7d09..eec91809b3dc1977bedcc4be0783849990516898 100644
+--- a/src/renderer/features/player/audio-player/web-player.tsx
++++ b/src/renderer/features/player/audio-player/web-player.tsx
+@@ -62,6 +62,8 @@ export function WebPlayer() {
+     const [isTransitioning, setIsTransitioning] = useState<boolean | string>(false);
+     const fadeIntervalRef = useRef<NodeJS.Timeout | null>(null);
+ 
++    const [appVolumeGain1,setAppVolumeGain1]=useState<GainNode|null>(null);
++    const [appVolumeGain2,setAppVolumeGain2]=useState<GainNode|null>(null);
+     const [player1Source, setPlayer1Source] = useState<MediaElementAudioSourceNode | null>(null);
+     const [player2Source, setPlayer2Source] = useState<MediaElementAudioSourceNode | null>(null);
+ 
+@@ -560,8 +562,10 @@ export function WebPlayer() {
+             if (internal) {
+                 const { context, gains } = webAudio;
+                 const source = context.createMediaElementSource(internal);
+-                source.connect(gains[0]);
+-                setPlayer1Source(source);
++                const appGain=context.createGain();
++                appGain.gain.value=internal.muted?0:internal.volume;
++                source.connect(appGain);appGain.connect(gains[0]);
++                setAppVolumeGain1(appGain);setPlayer1Source(source);
+             }
+         },
+         [applyPendingSeekIfNeeded, player1Source, player1Url, webAudio],
+@@ -581,8 +585,10 @@ export function WebPlayer() {
+             if (internal) {
+                 const { context, gains } = webAudio;
+                 const source = context.createMediaElementSource(internal);
+-                source.connect(gains[1]);
+-                setPlayer2Source(source);
++                const appGain=context.createGain();
++                appGain.gain.value=internal.muted?0:internal.volume;
++                source.connect(appGain);appGain.connect(gains[1]);
++                setAppVolumeGain2(appGain);setPlayer2Source(source);
+             }
+         },
+         [applyPendingSeekIfNeeded, player2Source, player2Url, webAudio],
+@@ -600,6 +606,8 @@ export function WebPlayer() {
+ 
+     return (
+         <WebPlayerEngine
++            appVolumeGain1={appVolumeGain1}
++            appVolumeGain2={appVolumeGain2}
+             isMuted={isMuted}
+             isTransitioning={Boolean(isTransitioning)}
+             loopPlayer1={loopPlayer1}
 diff --git a/src/renderer/features/player/components/full-screen-player-image.tsx b/src/renderer/features/player/components/full-screen-player-image.tsx
-index 76bbd728017f2de3cd0f68d60f78b5b0b79c5ae1..3a80e475c2ae9ef310f3351d09599e635ded5e52 100644
+index 76bbd728017f2de3cd0f68d60f78b5b0b79c5ae1..dfde487f411cc1c1b5bba5916f3cd3a52ad6dc5e 100644
 --- a/src/renderer/features/player/components/full-screen-player-image.tsx
 +++ b/src/renderer/features/player/components/full-screen-player-image.tsx
 @@ -1,9 +1,10 @@
@@ -6034,7 +7024,7 @@ index 76bbd728017f2de3cd0f68d60f78b5b0b79c5ae1..3a80e475c2ae9ef310f3351d09599e63
      const { nextSong } = usePlayerData();
      const { blurExplicitImages, playerItems } = useGeneralSettings();
 -    const { coverArtSize, titleDisplayType, titleLineCount } = useFullScreenPlayerStore();
-+    const { coverArtSize, titleDisplayType, titleLineCount, vinylMode } = useFullScreenPlayerStore();
++    const { coverArtSize, titleDisplayType, titleLineCount, vinylMode, vinylDiscOnly } = useFullScreenPlayerStore();
  
      const currentImageUrl = useItemImageUrl({
          id: currentSong?.imageId || undefined,
@@ -6043,7 +7033,7 @@ index 76bbd728017f2de3cd0f68d60f78b5b0b79c5ae1..3a80e475c2ae9ef310f3351d09599e63
                  }}
              >
 +                {vinylMode && !isRadioActive ? (
-+                    <VinylArtwork explicit={blurExplicitImages && currentSong?.explicitStatus === ExplicitStatus.EXPLICIT} src={currentImageUrl} />
++                    <VinylArtwork discOnly={vinylDiscOnly} explicit={blurExplicitImages && currentSong?.explicitStatus === ExplicitStatus.EXPLICIT} src={currentImageUrl} />
 +                ) : (
                  <AnimatePresence initial={false} mode="sync">
                      {!isRadioActive && imageState.current === 0 && (
@@ -6056,6 +7046,76 @@ index 76bbd728017f2de3cd0f68d60f78b5b0b79c5ae1..3a80e475c2ae9ef310f3351d09599e63
              </div>
              <SharedFullscreenPlayerMetadata imageContainerWidth={imageContainerWidth} />
          </Flex>
+diff --git a/src/renderer/features/player/components/full-screen-player-queue.module.css b/src/renderer/features/player/components/full-screen-player-queue.module.css
+index e9b6bc2596c626a9e2e6156996359616c8ee5454..7ecf2cc433305ad0b7125174a495d9df5a22c1d6 100644
+--- a/src/renderer/features/player/components/full-screen-player-queue.module.css
++++ b/src/renderer/features/player/components/full-screen-player-queue.module.css
+@@ -89,4 +89,21 @@
+ .controls-container {
+     right: 0;
+     bottom: 0;
+-}
+\ No newline at end of file
++}
++.grid-container-lyrics {
++    transform:none;
++    transition:none;
++    width:100%;
++    height:100%;
++    inset:0;
++    padding:1rem clamp(12px,4vw,70px);
++    display:flex;
++    justify-content:center;
++}
++.grid-container-lyrics .module-content {
++    width:min(100%,1080px);
++    max-width:1080px;
++}
++@media screen and (orientation: portrait) {
++    .grid-container-lyrics {height:100%;width:100%;inset:0;}
++}
+diff --git a/src/renderer/features/player/components/full-screen-player-queue.tsx b/src/renderer/features/player/components/full-screen-player-queue.tsx
+index a42f55569acefa803c5d699bd77c2e4a4994c410..a0cd2bd4c6a95fa5258036337ff264caf6757149 100644
+--- a/src/renderer/features/player/components/full-screen-player-queue.tsx
++++ b/src/renderer/features/player/components/full-screen-player-queue.tsx
+@@ -59,6 +59,13 @@ const moduleContentVariants: Variants = {
+     },
+ };
+ 
++// Fullscreen lyrics own the common central axis from the very first frame.
++const centeredLyricsVariants: Variants = {
++    initial:{opacity:1,x:0},
++    animate:{opacity:1,x:0},
++    exit:{opacity:0,x:0,transition:{duration:.2}},
++};
++
+ interface ControlItem {
+     active: boolean;
+     icon: keyof typeof AppIcon;
+@@ -153,9 +160,10 @@ export const FullScreenPlayerQueue = () => {
+         <div
+             className={clsx(styles.gridContainer, 'full-screen-player-queue-container', {
+                 [styles.gridContainerCollapsed]: isCollapsed,
++                [styles.gridContainerLyrics]: activeTab === 'lyrics',
+             })}
+         >
+-            <AnimatePresence initial={false} mode="wait">
++            <AnimatePresence key={activeTab === 'lyrics' ? 'lyrics' : 'other'} initial={false} mode="wait">
+                 {activeTab === 'queue' ? (
+                     <motion.div
+                         animate="animate"
+@@ -189,9 +197,9 @@ export const FullScreenPlayerQueue = () => {
+                         exit="exit"
+                         initial="initial"
+                         key="lyrics"
+-                        variants={moduleContentVariants}
++                        variants={centeredLyricsVariants}
+                     >
+-                        <Lyrics fadeOutNoLyricsMessage={false} />
++                        <Lyrics centered fadeOutNoLyricsMessage={false} />
+                     </motion.div>
+                 ) : activeTab === 'visualizer' && webAudio ? (
+                     <motion.div
 diff --git a/src/renderer/features/player/components/full-screen-player.module.css b/src/renderer/features/player/components/full-screen-player.module.css
 index cf84eb733d56fbf814369c4283e9285309af9011..238d0c966dfb34ec3ce98c2f0d124484e3e4c7ae 100644
 --- a/src/renderer/features/player/components/full-screen-player.module.css
@@ -6069,7 +7129,7 @@ index cf84eb733d56fbf814369c4283e9285309af9011..238d0c966dfb34ec3ce98c2f0d124484
 +.container, .background-color { transition: background-color 0.45s ease-in-out; }
 +@media (prefers-reduced-motion: reduce) { .container, .background-color { transition: none; } }
 diff --git a/src/renderer/features/player/components/full-screen-player.tsx b/src/renderer/features/player/components/full-screen-player.tsx
-index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f86260ae6b6fe 100644
+index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..cfa6548a22d2c7b55f3fbfde050b86bc24e41186 100644
 --- a/src/renderer/features/player/components/full-screen-player.tsx
 +++ b/src/renderer/features/player/components/full-screen-player.tsx
 @@ -11,7 +11,9 @@ import {
@@ -6078,11 +7138,19 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
  
 +import { useGraphiteArtworkUrl } from '/@/shared/components/image/use-graphite-artwork-url';
  import styles from './full-screen-player.module.css';
-+import { getPlayerArtPalette } from './player-art-palette';
++import { usePlayerArtPalette } from './use-player-art-palette';
  
  import { useItemImageUrl } from '/@/renderer/components/item-image/item-image';
  import { FullScreenPlayerImage } from '/@/renderer/features/player/components/full-screen-player-image';
-@@ -34,8 +36,6 @@ import {
+@@ -24,7 +26,6 @@ import {
+     useIsRadioActive,
+     useRadioPlayer,
+ } from '/@/renderer/features/radio/hooks/use-radio-player';
+-import { useFastAverageColor } from '/@/renderer/hooks';
+ import {
+     useFullScreenPlayerStore,
+     useFullScreenPlayerStoreActions,
+@@ -34,8 +35,6 @@ import {
  import { Group } from '/@/shared/components/group/group';
  import { LibraryItem } from '/@/shared/types/domain-types';
  
@@ -6091,7 +7159,7 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
  const backgroundImageVariants: Variants = {
      closed: {
          opacity: 0,
-@@ -111,10 +111,6 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -111,10 +110,6 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
          previousSongRef.current = currentSong?._uniqueId;
      }, [currentSong?._uniqueId, currentImageUrl, nextSong?._uniqueId, nextImageUrl]);
  
@@ -6102,7 +7170,7 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
      const getBackgroundImageUrl = (
          imageUrl: string | undefined,
          songId: string | undefined,
-@@ -131,6 +127,12 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -131,6 +126,12 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
      const bottomSongId = imageState.current === 0 ? nextSong?._uniqueId : currentSong?._uniqueId;
      const topSong = imageState.current === 0 ? currentSong : nextSong;
      const bottomSong = imageState.current === 0 ? nextSong : currentSong;
@@ -6115,7 +7183,7 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
  
      return (
          <AnimatePresence initial={false} mode="sync">
-@@ -144,13 +146,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -144,13 +145,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                      key={`top-${topSongId || 'none'}`}
                      style={
                          {
@@ -6130,7 +7198,7 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
                          } as CSSProperties
                      }
                      variants={backgroundImageVariants}
-@@ -167,13 +163,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -167,13 +162,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                      key={`bottom-${bottomSongId || 'none'}`}
                      style={
                          {
@@ -6145,7 +7213,7 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
                          } as CSSProperties
                      }
                      variants={backgroundImageVariants}
-@@ -242,10 +232,8 @@ const containerVariants: Variants = {
+@@ -242,10 +231,8 @@ const containerVariants: Variants = {
          },
          y: '100%',
      },
@@ -6157,30 +7225,49 @@ index 653f4020fb62b5b5c4ab847e29fd965b1d1d31bf..67a9c6f88f93636faa3b6252e06f8626
              transition: {
                  delay: 0.1,
                  duration: 0.5,
-@@ -280,17 +268,19 @@ const PlayerContainer = memo(
+@@ -280,17 +267,13 @@ const PlayerContainer = memo(
              itemType: LibraryItem.SONG,
              type: 'itemCard',
          });
 -        const { background } = useFastAverageColor({
-+        const { background, colorId } = useFastAverageColor({
-             algorithm: 'dominant',
-+            id: imageId || undefined,
-             src: imageUrl,
-             srcLoaded: true,
-         });
-+        const palette = getPlayerArtPalette(colorId === imageId ? background : undefined);
+-            algorithm: 'dominant',
+-            src: imageUrl,
+-            srcLoaded: true,
+-        });
++        const palette = usePlayerArtPalette(imageUrl);
  
          return (
              <motion.div
                  animate="open"
                  className={styles.container}
 -                custom={{ background, dynamicBackground }}
-+                style={{ backgroundColor: dynamicBackground ? palette.background : 'var(--theme-colors-background)', '--lyrics-art-color': palette.art } as CSSProperties}
++                style={{ backgroundColor: dynamicBackground ? palette.background : 'var(--theme-colors-background)', '--lyrics-art-color': palette.art, '--lyrics-art-companion': palette.companion, '--lyrics-art-group': palette.group } as CSSProperties}
                  exit="closed"
                  initial="closed"
                  transition={{ duration: 2 }}
+@@ -356,17 +339,17 @@ export const FullScreenPlayer = () => {
+                 <SharedFullscreenPlayerSettings />
+             </Group>
+             <BackgroundImageOverlay
+-                dynamicBackground={effectiveDynamicBackground}
++                dynamicBackground={effectiveDynamicBackground && !!dynamicIsImage}
+                 dynamicImageBlur={dynamicImageBlur}
+             />
+             <div className={styles.responsiveContainer}>
+-                <div
++                {activeTab !== 'lyrics' && <div
+                     className={clsx(styles.imageColumn, {
+                         [styles.imageColumnFull]: !hasActiveModule,
+                     })}
+                 >
+                     <FullScreenPlayerImage />
+-                </div>
++                </div>}
+                 <FullScreenPlayerQueue />
+             </div>
+             <FullScreenPlayerControls />
 diff --git a/src/renderer/features/player/components/mobile-fullscreen-player-album-art.tsx b/src/renderer/features/player/components/mobile-fullscreen-player-album-art.tsx
-index dff0fb7135843ad476cba03e23c7c6507f0b8c3e..73ed0b93c9274e205f767fd09ea9ee94e1a747d8 100644
+index dff0fb7135843ad476cba03e23c7c6507f0b8c3e..44d85994fa58d9107bdb7cc60b50d5b5fcf2b3f2 100644
 --- a/src/renderer/features/player/components/mobile-fullscreen-player-album-art.tsx
 +++ b/src/renderer/features/player/components/mobile-fullscreen-player-album-art.tsx
 @@ -1,8 +1,9 @@
@@ -6254,7 +7341,7 @@ index dff0fb7135843ad476cba03e23c7c6507f0b8c3e..73ed0b93c9274e205f767fd09ea9ee94
  
      const { fullScreenPlayer: albumArtRes } = useImageRes();
 -    const { useImageAspectRatio } = useFullScreenPlayerStore();
-+    const { useImageAspectRatio, vinylMode } = useFullScreenPlayerStore();
++    const { useImageAspectRatio, vinylMode, vinylDiscOnly } = useFullScreenPlayerStore();
 +    const { blurExplicitImages } = useGeneralSettings();
      const isRadioActive = useIsRadioActive();
      const { currentStationArt: currentRadioStationArt } = useRadioPlayer();
@@ -6264,7 +7351,7 @@ index dff0fb7135843ad476cba03e23c7c6507f0b8c3e..73ed0b93c9274e205f767fd09ea9ee94
      return (
          <div className={styles.imageContainer} ref={mainImageRef}>
 +            {vinylMode && !isRadioActive ? (
-+                <VinylArtwork explicit={blurExplicitImages && currentSong?.explicitStatus === ExplicitStatus.EXPLICIT} src={currentImageUrl} />
++                <VinylArtwork discOnly={vinylDiscOnly} explicit={blurExplicitImages && currentSong?.explicitStatus === ExplicitStatus.EXPLICIT} src={currentImageUrl} />
 +            ) : (
              <div
                  className={clsx(styles.image, {
@@ -6290,7 +7377,7 @@ index 27e65bccb806678d965bf52f8041a0a551237261..03b7ec7874c23027dfb8bc0ed212d056
 +.container, .background-color { transition: background-color 0.45s ease-in-out; }
 +@media (prefers-reduced-motion: reduce) { .container, .background-color { transition: none; } }
 diff --git a/src/renderer/features/player/components/mobile-fullscreen-player.tsx b/src/renderer/features/player/components/mobile-fullscreen-player.tsx
-index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d93c3fac8 100644
+index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..12fa1c1028d1b1e525ee6c514c8f09aff4554646 100644
 --- a/src/renderer/features/player/components/mobile-fullscreen-player.tsx
 +++ b/src/renderer/features/player/components/mobile-fullscreen-player.tsx
 @@ -12,7 +12,9 @@ import {
@@ -6299,11 +7386,19 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
  
 +import { useGraphiteArtworkUrl } from '/@/shared/components/image/use-graphite-artwork-url';
  import styles from './mobile-fullscreen-player.module.css';
-+import { getPlayerArtPalette } from './player-art-palette';
++import { usePlayerArtPalette } from './use-player-art-palette';
  
  import { useItemImageUrl } from '/@/renderer/components/item-image/item-image';
  import { ContextMenuController } from '/@/renderer/features/context-menu/context-menu-controller';
-@@ -123,10 +125,6 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -30,7 +32,6 @@ import {
+ } from '/@/renderer/features/radio/hooks/use-radio-player';
+ import { useSetFavorite } from '/@/renderer/features/shared/hooks/use-set-favorite';
+ import { useSetRating } from '/@/renderer/features/shared/hooks/use-set-rating';
+-import { useFastAverageColor } from '/@/renderer/hooks';
+ import {
+     useCurrentServer,
+     useFullScreenPlayerStore,
+@@ -123,10 +124,6 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
          previousSongRef.current = currentSong?._uniqueId;
      }, [currentSong?._uniqueId, currentImageUrl, nextSong?._uniqueId, nextImageUrl]);
  
@@ -6314,7 +7409,7 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
      const getBackgroundImageUrl = (
          imageUrl: string | undefined,
          songId: string | undefined,
-@@ -143,6 +141,12 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -143,6 +140,12 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
      const bottomSongId = imageState.current === 0 ? nextSong?._uniqueId : currentSong?._uniqueId;
      const topSong = imageState.current === 0 ? currentSong : nextSong;
      const bottomSong = imageState.current === 0 ? nextSong : currentSong;
@@ -6327,7 +7422,7 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
  
      return (
          <AnimatePresence initial={false} mode="sync">
-@@ -156,13 +160,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -156,13 +159,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                      key={`top-${topSongId || 'none'}`}
                      style={
                          {
@@ -6342,7 +7437,7 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
                          } as CSSProperties
                      }
                      variants={backgroundImageVariants}
-@@ -179,13 +177,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
+@@ -179,13 +176,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                      key={`bottom-${bottomSongId || 'none'}`}
                      style={
                          {
@@ -6357,18 +7452,16 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
                          } as CSSProperties
                      }
                      variants={backgroundImageVariants}
-@@ -352,25 +344,15 @@ const MobilePlayerContainer = memo(
+@@ -352,25 +343,8 @@ const MobilePlayerContainer = memo(
              itemType: LibraryItem.SONG,
              type: 'itemCard',
          });
 -        const { background } = useFastAverageColor({
-+        const { background, colorId } = useFastAverageColor({
-             algorithm: 'dominant',
-+            id: imageId || undefined,
-             src: imageUrl,
-             srcLoaded: true,
-         });
- 
+-            algorithm: 'dominant',
+-            src: imageUrl,
+-            srcLoaded: true,
+-        });
+-
 -        let backgroundColor = mainBackground;
 -        if (dynamicBackground) {
 -            if (dynamicIsImage && background) {
@@ -6382,38 +7475,76 @@ index 03b68ffe943baee2c17d943b83ba5fbf7461ffc1..1bec5bec92251b819f6cb8d66a61289d
 -                backgroundColor = background || mainBackground;
 -            }
 -        }
-+        const palette = getPlayerArtPalette(colorId === imageId ? background : undefined);
++        const palette = usePlayerArtPalette(imageUrl);
 +        const backgroundColor = dynamicBackground ? palette.background : mainBackground;
  
          return (
              <motion.div
-@@ -380,7 +362,8 @@ const MobilePlayerContainer = memo(
+@@ -379,8 +353,9 @@ const MobilePlayerContainer = memo(
+                 exit="closed"
                  initial="closed"
                  style={{
-                     backgroundColor: dynamicBackground ? 'transparent' : backgroundColor,
+-                    backgroundColor: dynamicBackground ? 'transparent' : backgroundColor,
 -                }}
-+                    '--lyrics-art-color': palette.art,
++                    backgroundColor,
++                    '--lyrics-art-color': palette.art, '--lyrics-art-companion': palette.companion, '--lyrics-art-group': palette.group,
 +                } as CSSProperties}
                  variants={mobileContainerVariants}
              >
                  {dynamicBackground && (
+@@ -392,7 +367,7 @@ const MobilePlayerContainer = memo(
+                 />
+                 <BackgroundOverlay dynamicBackground={dynamicBackground} opacity={opacity} />
+                 <BackgroundImageOverlay
+-                    dynamicBackground={dynamicBackground}
++                    dynamicBackground={dynamicBackground && !!dynamicIsImage}
+                     dynamicImageBlur={dynamicImageBlur}
+                 />
+                 {children}
+@@ -512,6 +487,8 @@ export const MobileFullscreenPlayer = () => {
+                     zIndex: isPlayerState ? 2 : 1,
+                 }}
+                 className={styles.playerState}
++                aria-hidden={!isPlayerState}
++                style={{pointerEvents:isPlayerState?'auto':'none'}}
+                 onMouseEnter={() => setIsPageHovered(true)}
+                 onMouseLeave={() => setIsPageHovered(false)}
+                 transition={{ duration: 0.3, ease: 'easeInOut' }}
+@@ -599,7 +576,7 @@ export const MobileFullscreenPlayer = () => {
+                             />
+                         </div>
+                         <div className={styles.lyricsContent}>
+-                            <Lyrics fadeOutNoLyricsMessage={false} />
++                            <Lyrics centered fadeOutNoLyricsMessage={false} />
+                         </div>
+                     </motion.div>
+                 )}
 diff --git a/src/renderer/features/player/components/shared-full-screen-player-settings.tsx b/src/renderer/features/player/components/shared-full-screen-player-settings.tsx
-index 697a63c6067b9b7c602f582b5782428967ae7b90..acb6573ff7a4039ea9fa617d7c47600129684d0a 100644
+index 697a63c6067b9b7c602f582b5782428967ae7b90..29feb25be287a98f44bc5330ca44f76821cdb7ee 100644
 --- a/src/renderer/features/player/components/shared-full-screen-player-settings.tsx
 +++ b/src/renderer/features/player/components/shared-full-screen-player-settings.tsx
-@@ -12,8 +12,9 @@ import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
+@@ -12,8 +12,18 @@ import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
  import { ItemListKey, ListDisplayType } from '/@/shared/types/types';
  
  export const SharedFullscreenPlayerSettings = () => {
 -    const { t } = useTranslation();
 -    const { expanded } = useFullScreenPlayerStore();
 +    const { t, i18n } = useTranslation();
-+    const { expanded, vinylMode } = useFullScreenPlayerStore();
-+    const vinylLabel = i18n.language?.startsWith('ru') ? 'Виниловый режим' : 'Vinyl mode';
++    const { expanded, vinylMode, vinylDiscOnly, activeTab } = useFullScreenPlayerStore();
++    const russian=i18n.language?.startsWith('ru');
++    const appearance = !vinylMode ? 0 : vinylDiscOnly ? 2 : 1;
++    const appearanceNames = russian ? ['Обложка', 'Конверт и пластинка', 'Только пластинка'] : ['Cover', 'Sleeve and record', 'Record only'];
++    const vinylLabel = russian ? 'Виниловый режим' : 'Vinyl mode';
++    const nextAppearance = (appearance+1)%3;
++    const changeAppearance=()=>{
++        // When lyrics are visible, show the selected artwork mode first.
++        const next=activeTab==='lyrics'?appearance:nextAppearance;
++        setStore({activeTab:'player',vinylMode:next!==0,vinylDiscOnly:next===2});
++    };
      const { setStore } = useFullScreenPlayerStoreActions();
  
      const handleToggleFullScreenPlayer = () => {
-@@ -42,6 +43,15 @@ export const SharedFullscreenPlayerSettings = () => {
+@@ -42,6 +52,15 @@ export const SharedFullscreenPlayerSettings = () => {
                  tooltip={{ label: t('common.configure') }}
                  variant="subtle"
              />
@@ -6422,8 +7553,8 @@ index 697a63c6067b9b7c602f582b5782428967ae7b90..acb6573ff7a4039ea9fa617d7c476001
 +                aria-pressed={vinylMode}
 +                icon="disc"
 +                iconProps={{ size: 'lg' }}
-+                onClick={() => setStore({ vinylMode: !vinylMode })}
-+                tooltip={{ label: vinylLabel }}
++                onClick={changeAppearance}
++                tooltip={{ label: `${appearanceNames[appearance]} · ${russian ? "следующий" : "next"}: ${appearanceNames[nextAppearance]}` }}
 +                variant={vinylMode ? 'light' : 'subtle'}
 +            />
              <ListConfigMenu
@@ -6655,6 +7786,157 @@ index d17ea7afdfb0a2d169e95633ccd944e3a31f514d..a41033072885aa5f68f93336d960a62b
      const height = useHeaderHeight(headerRef);
      return (
          <div className={styles.backgroundImageStack}>
+diff --git a/src/renderer/features/shared/components/library-header.tsx b/src/renderer/features/shared/components/library-header.tsx
+index 1eb002c8fe12c7a3020b0859ee22e1fd24e4ed26..e14b6a581a7765cce9969e71d92930df34a7cb27 100644
+--- a/src/renderer/features/shared/components/library-header.tsx
++++ b/src/renderer/features/shared/components/library-header.tsx
+@@ -2,13 +2,13 @@ import type { KeyboardEvent } from 'react';
+ 
+ import { closeAllModals, openModal } from '@mantine/modals';
+ import clsx from 'clsx';
+-import { forwardRef, ReactNode, Ref, useCallback } from 'react';
++import { forwardRef, ReactNode, Ref, useCallback, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { Link } from 'react-router';
+ 
+ import styles from './library-header.module.css';
+ 
+-import { getItemImageUrl, ItemImage } from '/@/renderer/components/item-image/item-image';
++import { getItemImageRequest, ItemImage } from '/@/renderer/components/item-image/item-image';
+ import { useIsPlayerFetching } from '/@/renderer/features/player/context/player-context';
+ import {
+     PlayLastTextButton,
+@@ -31,7 +31,7 @@ import { BaseImage } from '/@/shared/components/image/image';
+ import { Rating } from '/@/shared/components/rating/rating';
+ import { Spinner } from '/@/shared/components/spinner/spinner';
+ import { Text } from '/@/shared/components/text/text';
+-import { ExplicitStatus, LibraryItem } from '/@/shared/types/domain-types';
++import { ExplicitStatus, ImageRequest, LibraryItem } from '/@/shared/types/domain-types';
+ import { Play } from '/@/shared/types/types';
+ 
+ interface LibraryHeaderProps {
+@@ -58,6 +58,58 @@ interface LibraryHeaderProps {
+     topRight?: ReactNode;
+ }
+ 
++// Keep the actual raster at or below its natural size. Even a genuinely small
++// source remains crisp at its own size instead of being magnified to 1080p.
++export function LibraryArtworkLightbox({
++    fallbackRequest,
++    imageRequest,
++    isExplicit,
++    title,
++}: {
++    fallbackRequest?: ImageRequest;
++    imageRequest: ImageRequest;
++    isExplicit: boolean;
++    title: string;
++}) {
++    const [request, setRequest] = useState(imageRequest);
++    const [dimensions, setDimensions] = useState('');
++    return (
++        <div
++            data-testid="library-artwork-lightbox"
++            style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 106px)', width: '100%' }}
++        >
++            <Center
++                onClick={() => closeAllModals()}
++                style={{ cursor: 'pointer', flex: 1, minHeight: 0, width: '100%' }}
++            >
++                <BaseImage
++                    alt={title}
++                    enableDebounce={false}
++                    enableViewport={false}
++                    fetchPriority="high"
++                    imageRequest={request}
++                    imageContainerProps={{ style: { alignItems: 'center', aspectRatio: 'auto', justifyContent: 'center' } }}
++                    isExplicit={isExplicit}
++                    onError={() => {
++                        if (fallbackRequest && request.cacheKey !== fallbackRequest.cacheKey) {
++                            setDimensions('');
++                            setRequest(fallbackRequest);
++                        }
++                    }}
++                    onLoad={(event) => {
++                        const image = event.currentTarget;
++                        setDimensions(`${image.naturalWidth} × ${image.naturalHeight} px`);
++                    }}
++                    src={request.url}
++                    style={{ height: 'auto', maxHeight: '100%', maxWidth: '100%', objectFit: 'contain', width: 'auto' }}
++                    unloaderIcon="emptyImage"
++                />
++            </Center>
++            {dimensions && <Text c="dimmed" size="sm" ta="center">{dimensions}</Text>}
++        </div>
++    );
++}
++
+ export const LibraryHeader = forwardRef(
+     (
+         {
+@@ -101,48 +153,29 @@ export const LibraryHeader = forwardRef(
+                 return;
+             }
+ 
+-            const imageUrl = getItemImageUrl({
++            // A lightbox is explicitly a deliberate high-resolution request, not
++            // the server's default rendition or the header's cached thumbnail.
++            const imageRequest = getItemImageRequest({ id: imageId, itemType, size: 1600 });
++            const fallbackRequest = getItemImageRequest({
+                 id: imageId,
++                imageUrl: item.imageUrl,
+                 itemType,
++                size: 0,
+             });
+-
+-            if (!imageUrl) {
+-                console.error('No image URL found');
+-                return;
+-            }
++            if (!imageRequest && !fallbackRequest) return;
+ 
+             openModal({
+                 children: (
+-                    <Center
+-                        onClick={() => closeAllModals()}
+-                        style={{
+-                            cursor: 'pointer',
+-                            height: 'calc(100vh - 72px - 10px - 12px - 12px)', // 72px header, 10px outer modal border, 12px padding bottom image, 12px scrollbar bottom
+-                            width: '100%',
+-                        }}
+-                    >
+-                        <BaseImage
+-                            alt="cover"
+-                            enableDebounce={false}
+-                            enableViewport={false}
+-                            fetchPriority="high"
+-                            isExplicit={
+-                                blurExplicitImages &&
+-                                item.explicitStatus === ExplicitStatus.EXPLICIT
+-                            }
+-                            src={imageUrl}
+-                            style={{
+-                                maxHeight: '100%',
+-                                maxWidth: '100%',
+-                                objectFit: 'contain',
+-                            }}
+-                            unloaderIcon="emptyImage"
+-                        />
+-                    </Center>
++                    <LibraryArtworkLightbox
++                        fallbackRequest={fallbackRequest}
++                        imageRequest={imageRequest ?? fallbackRequest!}
++                        isExplicit={blurExplicitImages && item.explicitStatus === ExplicitStatus.EXPLICIT}
++                        title={title}
++                    />
+                 ),
+                 fullScreen: true,
+             });
+-        }, [blurExplicitImages, item.explicitStatus, item.imageId, item.type]);
++        }, [blurExplicitImages, item.explicitStatus, item.imageId, item.imageUrl, item.type, title]);
+ 
+         const imageSectionSharedProps = {
+             onClick: () => {
 diff --git a/src/renderer/features/sidebar/components/collapsed-sidebar.tsx b/src/renderer/features/sidebar/components/collapsed-sidebar.tsx
 index bfcc6d994d44add3fa4c77b5461bc464d9a7105b..f192f377ef589ab97e0a6c154ee545b28772e2bd 100644
 --- a/src/renderer/features/sidebar/components/collapsed-sidebar.tsx
@@ -6881,22 +8163,24 @@ index 4a1e68c04f0187bba1af948194dc7b536948c216..d91ee07a505f2925213e7c45294fffb1
      FAKE_LIBRARY_ALBUM_DETAILS = '/library/albums/dummy/:albumId',
      FAVORITES = '/favorites',
 diff --git a/src/renderer/store/full-screen-player.store.ts b/src/renderer/store/full-screen-player.store.ts
-index f24c305b757c558af7f0f94e4029d4f132ccf253..6213819106ec2544f28655e5da7db6643b604b77 100644
+index f24c305b757c558af7f0f94e4029d4f132ccf253..37928baac03c769efc8bdfbd1c69731cb01c49a3 100644
 --- a/src/renderer/store/full-screen-player.store.ts
 +++ b/src/renderer/store/full-screen-player.store.ts
-@@ -27,6 +27,7 @@ interface FullScreenPlayerState {
+@@ -27,6 +27,8 @@ interface FullScreenPlayerState {
      titleDisplayType: FullScreenPlayerTitleDisplayType;
      titleLineCount: number;
      useImageAspectRatio: boolean;
 +    vinylMode: boolean;
++    vinylDiscOnly: boolean;
      visualizerExpanded: boolean;
      visualizerReturnToPlayer: boolean;
  }
-@@ -51,6 +52,7 @@ export const useFullScreenPlayerStore = createWithEqualityFn<FullScreenPlayerSli
+@@ -51,6 +53,8 @@ export const useFullScreenPlayerStore = createWithEqualityFn<FullScreenPlayerSli
                  titleDisplayType: 'scroll',
                  titleLineCount: 1,
                  useImageAspectRatio: false,
 +                vinylMode: false,
++                vinylDiscOnly: false,
                  visualizerExpanded: false,
                  visualizerReturnToPlayer: false,
              })),
@@ -7045,6 +8329,18 @@ index 06d01d948b9d7dc9f63aef14f6cceaf50bf0472c..de64b46387f630337ecb2c3a6c81fc73
          ),
      );
      const primaryScale = generateColors(primaryColor);
+diff --git a/src/shared/types/domain-types.ts b/src/shared/types/domain-types.ts
+index c60ff69a056262d0756f3f27a38ce0edcc47496b..a9a8bc0f0250bf4bff0ee96fb98073e706bef3bd 100644
+--- a/src/shared/types/domain-types.ts
++++ b/src/shared/types/domain-types.ts
+@@ -1517,6 +1517,7 @@ export type SearchSongsQuery = {
+ 
+ export type SyncedCueLine = {
+     agentId?: string;
++    background?: boolean;
+     endMs: number;
+     index: number;
+     startMs: number;
 diff --git a/src/shared/utils/navidrome-placeholder.ts b/src/shared/utils/navidrome-placeholder.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..33625995621c242a6af5b7fd36f6a2cbbde8f834
@@ -7135,42 +8431,77 @@ index 0000000000000000000000000000000000000000..33625995621c242a6af5b7fd36f6a2cb
 +): Promise<Blob> {
 +    return (await isNavidromePlaceholder(blob, url)) ? graphitePlaceholderBlob : blob;
 +}
+diff --git a/graphite-tests/dms-voice-cues.test.cjs b/graphite-tests/dms-voice-cues.test.cjs
+new file mode 100755
+index 0000000000000000000000000000000000000000..e9d1b351064f35b7802915e641178ed9d83b0966
+--- /dev/null
++++ b/graphite-tests/dms-voice-cues.test.cjs
+@@ -0,0 +1,24 @@
++const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),ts=require('typescript');
++const base=path.resolve(__dirname,'..');
++function load(file){const module={exports:{}};new Function('module','exports','require',ts.transpileModule(fs.readFileSync(path.join(base,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(module,module.exports,require);return module.exports;}
++const {readDmsVoiceLyrics,parseDmsVoiceEntry}=load('src/main/features/core/lyrics/dms-local-voices.ts');const {getVoiceHue}=load('src/renderer/features/lyrics/api/voice-colors.ts');
++const song={name:'Synthetic Song',artistName:'Synthetic Band',artists:[{name:'Synthetic Band'}],album:'Synthetic Album',duration:45000};
++const entry={v:6,source:'lyricsplus',duration_ms:45000,title:song.name,artist:song.artistName,album:song.album,voices:{v1:{type:'person'},v2:{type:'person'},v1000:{type:'group'}},synced:[{t:1,e:4,x:'Lead row',voice:'v1',group:1,w:[{t:1,e:2,x:'Lead '},{t:2,e:4,x:'row'}]},{t:2,e:5,x:'Backing row',voice:'v2',group:1,background:true,w:[{t:2,e:3,x:'Backing '},{t:3,e:5,x:'row'}]},{t:8,e:13,x:'Together row',voice:'v1000'},{t:16,e:18,x:'Unknown row',voice:'absent'}]};
++test('explicit parallel rows, group voice, and exact word or line clocks preserved',()=>{const l=parseDmsVoiceEntry(entry,song);assert(l);assert.equal(l.agents.length,3);assert.equal(l.lyrics[0].cueLines.length,2);const [main,bg]=l.lyrics[0].cueLines;assert.equal(main.startMs,1000);assert.equal(main.words[1].endMs,4000);assert.equal(bg.startMs,2000);assert(bg.background);assert.equal(bg.endMs,5000);assert.equal(l.lyrics[1].cueLines[0].agentId,'v1000');assert.equal(l.lyrics[1].cueLines[0].words.length,0);assert.equal(l.lyrics[2].cueLines[0].agentId,undefined);});
++test('reject mismatched title, duration, invalid endpoints; mono voice allowed; missing word times remain line-only',()=>{assert.equal(parseDmsVoiceEntry({...entry,title:'Different Song'},song),null);assert.equal(parseDmsVoiceEntry({...entry,duration_ms:53000},song),null);assert.equal(parseDmsVoiceEntry({...entry,synced:[{t:2,e:1,x:'invalid',voice:'v1'}]},song),null);const mono={...entry,synced:[entry.synced[0]]};assert.equal(parseDmsVoiceEntry(mono,song).agents.length,1);assert.equal(parseDmsVoiceEntry(mono,song).lyrics[0].cueLines[0].startMs,1000);const malformed=JSON.parse(JSON.stringify(entry));delete malformed.synced[0].w[0].e;assert.equal(parseDmsVoiceEntry(malformed,song).lyrics[0].cueLines[0].words.length,0);});
++test('only known explicit agents color, group remains separate, named metadata is honored',()=>{const l=parseDmsVoiceEntry(entry,song);assert.equal(getVoiceHue(l.agents,'v1'),'#60c8fa');assert.equal(getVoiceHue(l.agents,'v2'),'#f58fbf');assert.equal(getVoiceHue(l.agents,'v1000'),'#bf9afa');assert.equal(getVoiceHue(l.agents,'absent'),undefined);assert.equal(getVoiceHue([l.agents[0]],'v1'),undefined);const names=[{id:'one',role:'voice',name:'Emily Armstrong'},{id:'two',role:'voice',name:'Mike Shinoda'}];assert.equal(getVoiceHue(names,'one'),'#f58fbf');assert.equal(getVoiceHue(names,'two'),'#60c8fa');});
++test('exact hashed local file retrieval, invalid identity and symlink rejection',async()=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'dms-voice-test-'));try{const sha=s=>crypto.createHash('sha256').update(s).digest('hex');const key=sha('lyrics/v6\nsynthetic band\nsynthetic song\nsynthetic album\n45');const hash=sha('lyricsplus\n'+key);const dir=path.join(root,hash.slice(0,2));fs.mkdirSync(dir);const file=path.join(dir,hash+'.json');fs.writeFileSync(file,JSON.stringify(entry));assert((await readDmsVoiceLyrics(song,root))?.agents.length===3);assert.equal(await readDmsVoiceLyrics({...song,duration:60000},root),null);assert.equal(await readDmsVoiceLyrics({...song,name:'Wrong song'},root),null);const out=path.join(root,'unrelated.json');fs.renameSync(file,out);fs.symlinkSync(out,file);assert.equal(await readDmsVoiceLyrics(song,root),null);}finally{fs.rmSync(root,{recursive:true,force:true})}});
++
++test('duration disagreement only accepted with two identical providers and exact complete identity key',async()=>{
++ const root=fs.mkdtempSync(path.join(os.tmpdir(),'dms-dual-test-'));
++ try{
++ const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
++ const key=sha('lyrics/v6\nsynthetic band\nsynthetic song\nsynthetic album\n100');
++ const identity={...song,duration:100000};
++ function put(provider,change={}){const h=sha(provider+'\n'+key),dir=path.join(root,h.slice(0,2));fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,h+'.json'),JSON.stringify({...entry,voices:undefined,source:provider,duration_ms:96000,...change}));}
++ put('lyricsplus');assert.equal(await readDmsVoiceLyrics(identity,root),null);
++ put('betterlyrics');const accepted=await readDmsVoiceLyrics(identity,root);assert(accepted);assert.match(accepted.source,/duration differs 4s/);assert.equal(accepted.lyrics[0].startMs,1000);
++ put('betterlyrics',{synced:entry.synced.map((c,i)=>i===0?{...c,t:1.1}:c)});assert.equal(await readDmsVoiceLyrics(identity,root),null);
++ put('betterlyrics',{album:'different album'});assert.equal(await readDmsVoiceLyrics(identity,root),null);
++ }finally{fs.rmSync(root,{recursive:true,force:true})}
++});
 diff --git a/graphite-tests/lyrics-gap.test.mjs b/graphite-tests/lyrics-gap.test.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..fa24e600061a5d089daf865193490fa9b6c6a3c4
+index 0000000000000000000000000000000000000000..e6f7762fb3671612d7eafda6abf69d4483e6d71b
 --- /dev/null
 +++ b/graphite-tests/lyrics-gap.test.mjs
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,29 @@
 +import { test } from 'node:test';
 +import assert from 'node:assert/strict';
-+import { getLyricsGapProgress, getLyricsDisplayPhase } from '../src/renderer/features/lyrics/hooks/lyrics-animation-engine.ts';
++import fs from 'node:fs';
++import ts from 'typescript';
++const base=new URL('../src/renderer/features/lyrics/',import.meta.url);
++const modules=new Map(['api/lyrics-scroll','api/lyrics-utils','api/dms-wavy-progress','api/wrapped-text-sweep','hooks/lyrics-animation-engine'].map(f=>['/@/renderer/features/lyrics/'+f,ts.transpileModule(fs.readFileSync(new URL(f+'.ts',base),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText]));
++const cache=new Map();function require(id){if(cache.has(id))return cache.get(id).exports;const module={exports:{}};cache.set(id,module);if(modules.has(id))new Function('module','exports','require',modules.get(id))(module,module.exports,require);return module.exports;}
++const {getLyricsGapProgress,getLyricsDisplayPhase,getLyricsInterludes}=require('/@/renderer/features/lyrics/hooks/lyrics-animation-engine');
++test('only long bounded initial rest is visible and follows playback position',()=>{
++ const cues=[{time:12,duration:0},{time:16,duration:0}];
++ assert.equal(getLyricsGapProgress(cues,0),0);assert.equal(getLyricsGapProgress(cues,6),.5);assert.equal(getLyricsGapProgress(cues,12.5),undefined);assert.equal(getLyricsDisplayPhase(cues,6),'waiting');assert.equal(getLyricsGapProgress([{time:2,duration:0}],1),undefined);
++});
++test('rich cue end, intervening blank, and next real lyric bound a rest',()=>{
++ const cues=[{time:2,duration:1},{time:14,duration:2}];assert.equal(getLyricsGapProgress(cues,8.5),.5);assert.equal(getLyricsGapProgress(cues,14.5),undefined);assert.equal(getLyricsGapProgress(cues,20),undefined);assert.deepEqual(getLyricsInterludes([{time:0,duration:0},{time:6,duration:0,isRest:true},{time:17,duration:0}]),[{anchorIndex:2,start:6,end:17}]);assert.equal(getLyricsGapProgress([{time:1,duration:2},{time:6,duration:1}],4),undefined);
++});
++test('no guessed gap for plain line, untimed track, all-rest or overlapping rich cues',()=>{
++ const cues=[{time:1,duration:0},{time:30,duration:0}];assert.equal(getLyricsGapProgress(cues,15),undefined);assert.equal(getLyricsDisplayPhase(cues,15),'singing');assert.deepEqual(getLyricsInterludes([{time:0,duration:0},{time:0,duration:0}]),[]);assert.deepEqual(getLyricsInterludes([{time:5,duration:0,isRest:true}]),[]);assert.deepEqual(getLyricsInterludes([{time:0,duration:15},{time:4,duration:2},{time:20,duration:1}]),[]);
++});
 +
-+test('initial rest is bounded by the real first cue and responds to seeking',()=>{
-+ const cues=[{time:2,duration:0},{time:6,duration:0}];
-+ assert.equal(getLyricsGapProgress(cues,0),0);
-+ assert.equal(getLyricsGapProgress(cues,1),.5);
-+ assert.equal(getLyricsGapProgress(cues,.5),.25);
-+ assert.equal(getLyricsGapProgress(cues,2.5),undefined);
-+ assert.equal(getLyricsDisplayPhase(cues,1),'waiting');
-+});
-+test('genuine rich cue end and following cue determine rest progress',()=>{
-+ const cues=[{time:2,duration:1},{time:8,duration:2}];
-+ assert.equal(getLyricsGapProgress(cues,4),.2);
-+ assert.equal(getLyricsGapProgress(cues,6),.6);
-+ assert.equal(getLyricsGapProgress(cues,8.5),undefined);
-+ assert.equal(getLyricsGapProgress(cues,12),undefined);
-+});
-+test('long plain line without an explicit rest never creates invented gap',()=>{
-+ const cues=[{time:1,duration:0},{time:30,duration:0}];
-+ assert.equal(getLyricsGapProgress(cues,15),undefined);
-+ assert.equal(getLyricsDisplayPhase(cues,15),'singing');
++test('DMS determinate arc follows 0/10/50/90/100 percent, radial motion, pause and reduce',()=>{
++ const {getDmsWavyProgress:g}=require('/@/renderer/features/lyrics/api/dms-wavy-progress');
++ const points=[0,.1,.5,.9,1].map(p=>g(p,p*12,12));
++ assert.equal(points[0].progressPath,'');assert(points[0].trackPath);
++ assert.equal(points[4].trackPath,'');assert(points[4].progressPath);
++ for(let i=1;i<points.length;i++)assert(points[i].sweep>points[i-1].sweep);
++ assert.equal(g(.5,6,12).progressPath,g(.5,6,12).progressPath);
++ assert.notEqual(g(.5,6,12).progressPath,g(.5,6.5,12).progressPath);
++ assert.equal(g(.5,6,12,36,true).progressPath,g(.5,6.5,12,36,true).progressPath);
 +});
 diff --git a/graphite-tests/player-art-palette.test.mjs b/graphite-tests/player-art-palette.test.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..96cd965d07f12f1af36d1730668e33ef5c33f21c
+index 0000000000000000000000000000000000000000..75c516efbba720810935c1b9a080e36878fe3034
 --- /dev/null
 +++ b/graphite-tests/player-art-palette.test.mjs
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,26 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import {getPlayerArtPalette} from '../src/renderer/features/player/components/player-art-palette.ts';
@@ -7179,15 +8510,23 @@ index 0000000000000000000000000000000000000000..96cd965d07f12f1af36d1730668e33ef
 +const luminance=c=>c.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((s,x,i)=>s+x*[.2126,.7152,.0722][i],0);
 +const ratio=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
 +test('neutral, missing and exact graphite placeholder use theme fallback',()=>{
-+ for(const c of [undefined,'rgba(0, 0, 0, 0)','rgb(37, 42, 44)','rgb(220, 220, 220)','rgb(999,0,0)']) assert.deepEqual(getPlayerArtPalette(c),{art:undefined,background:'var(--theme-colors-background)'});
++ for(const c of [undefined,'rgba(0, 0, 0, 0)','rgb(220, 220, 220)','rgb(999,0,0)']) assert.deepEqual(getPlayerArtPalette(c),{art:undefined,companion:undefined,group:undefined,background:'var(--theme-colors-background)'});
 +});
 +test('multicolor fixture palette remains distinct, subdued and readable on dark or light themes',()=>{
-+ const colors=['rgb(250, 25, 15)','rgb(18, 220, 105)','rgb(35, 85, 245)','rgb(240, 199, 44)'];
-+ const palettes=colors.map(getPlayerArtPalette);assert.equal(new Set(palettes.map(p=>p.art)).size,4);
-+ for(const p of palettes){assert(p.background.includes('77%'));const c=rgb(p.art);assert(c);for(const [bg,fg] of [[[18,18,18],[235,235,235]],[[244,244,244],[22,22,22]]]){
-+   const surface=mix(bg,c,.23),text=mix(fg,c,.28);
-+   assert(ratio(surface,fg)>4.5);assert(ratio(surface,text)>4.5);
-+ }}
++ const colors=['rgb(240, 25, 15)','rgb(18, 220, 105)','rgb(35, 85, 245)','rgb(240, 199, 44)'];
++ const palettes=colors.map(c=>getPlayerArtPalette(c));assert.equal(new Set(palettes.map(p=>p.art)).size,4);
++
++ for(const c of colors) for(const bg of [[18,18,18],[244,244,244]]){
++   const p=getPlayerArtPalette(c,undefined,bg);const tint=rgb(p.background);assert(tint);const surface=mix(bg,tint,.28);assert(ratio(surface,rgb(p.art))>=4.5);
++ }
++});
++test('teal, pink and shared purple from a multicolor art palette contrast with the tinted surface',()=>{
++ const colors=[[5,44,48],[69,116,132],[210,118,188],[28,141,158]];
++ for(const bg of [[18,18,18],[244,244,244]]){
++   const p=getPlayerArtPalette(undefined,colors,bg);assert(p.art&&p.companion&&p.group);
++   const surface=mix(bg,rgb(p.background),.28);
++   for(const color of [p.art,p.companion,p.group])assert(ratio(surface,rgb(color))>=4.5);
++ }
 +});
 diff --git a/graphite-tests/resolve-wave-songs.test.mjs b/graphite-tests/resolve-wave-songs.test.mjs
 new file mode 100755
@@ -7600,6 +8939,156 @@ index 0000000000000000000000000000000000000000..3def62e725f4161c10db4a058622b21b
 +        const cards=parseRecordings(result,ids,genre);songCache.set(genre,{at:Date.now(),cards});return cards;
 +    })().finally(()=>{songPending=undefined;});return songPending;
 +}
+diff --git a/src/main/features/core/lyrics/dms-local-voices.ts b/src/main/features/core/lyrics/dms-local-voices.ts
+new file mode 100755
+index 0000000000000000000000000000000000000000..79f53e62d2234ab935d270b18498654220138328
+--- /dev/null
++++ b/src/main/features/core/lyrics/dms-local-voices.ts
+@@ -0,0 +1,144 @@
++/** Read *only* already present, exact-key DMS lyric cache entries. No network. */
++import { createHash } from 'node:crypto';
++import { lstat, readFile, realpath } from 'node:fs/promises';
++import { homedir } from 'node:os';
++import { join, sep } from 'node:path';
++import type { LyricAgent, StructuredSyncedLyric, SyncedCueLine, SynchronizedLyricLine, Song } from '/@/shared/types/domain-types';
++
++const PROVIDERS = ['betterlyrics', 'lyricsplus', 'unison'] as const;
++const MAX_BYTES = 2 * 1024 * 1024;
++const fold = (s: string) => s.trim().replace(/\s+/gu, ' ').toLowerCase();
++const canonical = (s: string) => fold(s.normalize('NFKC')).replace(/[^\p{L}\p{N}]/gu, '');
++const sha = (s: string) => createHash('sha256').update(s).digest('hex');
++const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(id);
++const text = (x: unknown): x is string => typeof x === 'string' && x.length <= 16000 && !x.includes('\0');
++const timestamp = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
++const ms = (x: number) => Math.round(x * 1000);
++export type DmsSongIdentity = Pick<Song, 'album' | 'artistName' | 'duration' | 'name'> & { artists: { name: string }[] };
++export type DmsVoiceLyric = StructuredSyncedLyric & { lang: string };
++type DmsVoice = { type?: string; name?: string };
++type DmsWord = { t?: number; e?: number; x?: string };
++type DmsLine = { t?: number; e?: number; x?: string; voice?: string; w?: DmsWord[]; group?: number; background?: boolean };
++type DmsEntry = { v?: number; source?: string; duration_ms?: number; artist?: string; title?: string; album?: string; miss?: boolean; instrumental?: boolean; voices?: Record<string, DmsVoice>; synced?: DmsLine[] };
++
++/** Exported to test stored fixture conversion without Electron or filesystem. */
++export const parseDmsVoiceEntry = (entry: DmsEntry, identity: DmsSongIdentity, corroboratedDuration = false): DmsVoiceLyric | null => {
++    if (!entry || entry.v !== 6 || entry.miss || entry.instrumental || (entry.voices != null && typeof entry.voices !== 'object') ||
++        !Array.isArray(entry.synced) || !entry.synced.length || entry.synced.length > 2000 || !timestamp(identity.duration)) return null;
++    if (entry.duration_ms != null) {
++        if (!timestamp(entry.duration_ms)) return null;
++        const discrepancy = Math.abs(entry.duration_ms - identity.duration);
++        if (discrepancy > 2000 && (!corroboratedDuration || discrepancy > 10000 || discrepancy / identity.duration > .05)) return null;
++    }
++    if (entry.title && (!text(entry.title) || canonical(entry.title) !== canonical(identity.name))) return null;
++    if (entry.artist && (!text(entry.artist) || ![identity.artistName, ...identity.artists.map(a => a.name)].some(a => canonical(a) === canonical(entry.artist!)))) return null;
++    if (entry.album && !text(entry.album)) return null;
++    if (entry.album && identity.album && !/^\[?unknown album\]?$/i.test(identity.album) && canonical(entry.album) !== canonical(identity.album)) return null;
++    const agents: LyricAgent[] = [];
++    for (const [id, voice] of Object.entries(entry.voices ?? {})) {
++        if (!validId(id) || !voice || typeof voice !== 'object') continue;
++        if (voice.type !== 'group' && voice.type !== 'person' && !text(voice.name)) continue;
++        agents.push({ id, role: voice.type === 'group' ? 'group' : 'voice', ...(text(voice.name) && voice.name.trim() ? { name: voice.name } : {}) });
++    }
++    const byId = new Map(agents.map(a => [a.id, a]));
++    const lyrics: SynchronizedLyricLine[] = [];
++    const grouped = new Map<number, { item: SynchronizedLyricLine; end: number }>();
++    const used = new Set<string>();
++    for (const [i, line] of entry.synced.entries()) {
++        if (!line || !timestamp(line.t) || !timestamp(line.e) || line.e < line.t || ms(line.e) > identity.duration + 2000 || !text(line.x)) return null;
++        if (!line.x.trim()) { lyrics.push({ startMs: ms(line.t), text: '' }); continue; }
++        const agentId = line.voice && byId.has(line.voice) ? line.voice : undefined;
++        if (agentId) used.add(agentId);
++        let words: SyncedCueLine['words'] = [];
++        // Never synthesize missing word times. A malformed word sequence falls
++        // back to exact line start/end, keeping voice identity and text intact.
++        if (Array.isArray(line.w) && line.w.length <= 2000 && line.w.length &&
++            line.w.every((w, j) => w && timestamp(w.t) && timestamp(w.e) && text(w.x) && w.t >= line.t! - .15 && w.e >= w.t && w.e <= line.e! + .15 && (j===0 || w.t >= line.w![j-1].t!)) &&
++            line.w.map(w => w.x).join('') === line.x) {
++            words = line.w.map(w => ({ startMs: ms(w.t!), endMs: ms(w.e!), text: w.x! }));
++        }
++        const cue: SyncedCueLine = { index: i, value: line.x, startMs: ms(line.t), endMs: ms(line.e), words, ...(agentId ? { agentId } : {}), ...(line.background === true ? { background: true } : {}) };
++        // DMS group is an exact simultaneous lyric row relation, not inferred
++        // identity. Merge only overlapping explicitly grouped intervals.
++        const existing = typeof line.group === 'number' ? grouped.get(line.group) : undefined;
++        if (existing && line.t <= existing.end && line.e >= existing.item.startMs / 1000) {
++            existing.item.cueLines!.push(cue);
++            existing.item.startMs = Math.min(existing.item.startMs, cue.startMs);
++            existing.item.text += `_BREAK_${line.x}`;
++            existing.end = Math.max(existing.end, line.e);
++        } else {
++            const item = { startMs: cue.startMs, text: line.x, cueLines: [cue] };
++            lyrics.push(item);
++            if (typeof line.group === 'number' && Number.isFinite(line.group)) grouped.set(line.group, { item, end: line.e });
++        }
++    }
++    const activeAgents = agents.filter(a => used.has(a.id));
++    // Single-vocal and unassigned exact DMS timing is just as authoritative.
++    if (!lyrics.some(line=>line.text?.trim())) return null;
++    lyrics.sort((a,b) => a.startMs - b.startMs);
++    // Put explicitly marked background after main, while preserving their
++    // independent exact timestamps for the sweeps and click-to-seek.
++    for (const l of lyrics) l.cueLines?.sort((a,b) => Number(!!a.background)-Number(!!b.background) || a.startMs-b.startMs);
++    return { artist: identity.artistName || identity.artists[0]?.name || '', name: identity.name, lang: 'DMS', lyrics, agents: activeAgents, kind: 'main', synced: true, source: activeAgents.length>1 ? 'DMS (local voice cues)' : 'DMS (local timing)', remote: false };
++};
++
++type CacheCandidate = {provider: typeof PROVIDERS[number]; exactIdentity: boolean};
++const exactHashes = (identity: DmsSongIdentity): Map<string, CacheCandidate> => {
++    if (!text(identity.name) || !Array.isArray(identity.artists) || !timestamp(identity.duration) || identity.duration <= 0 || identity.duration > 3600000) return new Map();
++    const artists = [...new Set([identity.artistName, ...identity.artists.map(a => a.name)])].filter((a): a is string => text(a) && !!a.trim()).slice(0,8);
++    const albums = [...new Set([identity.album || '', ''])];
++    const seconds = Math.round(identity.duration / 1000);
++    const candidates = new Map<string, CacheCandidate>();
++    for (const artist of artists) for (const album of albums) for (const sec of [seconds-1,seconds,seconds+1]) {
++        if (sec <= 0 || Math.abs(sec - identity.duration / 1000) > 1.1) continue;
++        const key = sha(`lyrics/v6\n${fold(artist)}\n${fold(identity.name)}\n${fold(album)}\n${sec}`);
++        for (const provider of PROVIDERS) candidates.set(sha(`${provider}\n${key}`), {provider, exactIdentity: sec===seconds && Boolean(identity.album) && fold(album)===fold(identity.album || '') && fold(artist)===fold(identity.artistName)});
++    }
++    return candidates;
++};
++
++export const readDmsVoiceLyrics = async (identity: DmsSongIdentity, root = join(homedir(), '.cache', 'dms', 'lyrics')): Promise<DmsVoiceLyric | null> => {
++    try {
++        if (!identity || !Array.isArray(identity.artists) || !text(identity.artistName) || identity.artists.some(a => !a || !text(a.name)) || (identity.album != null && !text(identity.album))) return null;
++        const resolvedRoot = await realpath(root);
++        const results: DmsVoiceLyric[] = [];
++        const durationCandidates: {provider: typeof PROVIDERS[number]; lyric:DmsVoiceLyric; reportedDuration:number}[]=[];
++        for (const [hash, {provider,exactIdentity}] of exactHashes(identity)) {
++            const path = join(resolvedRoot, hash.slice(0,2), `${hash}.json`);
++            try {
++                const info = await lstat(path);
++                if (!info.isFile() || info.size > MAX_BYTES || !(await realpath(path)).startsWith(resolvedRoot+sep)) continue;
++                const raw = await readFile(path, 'utf8');
++                if (raw.length > MAX_BYTES) continue;
++                const entry: DmsEntry = JSON.parse(raw);
++                if (entry.source !== provider) continue;
++                const lyric = parseDmsVoiceEntry(entry, identity);
++                if (lyric) results.push(lyric);
++                else if(exactIdentity && timestamp(entry.duration_ms) && Math.abs(entry.duration_ms-identity.duration)>2000){
++                    const bounded=parseDmsVoiceEntry(entry,identity,true);
++                    if(bounded)durationCandidates.push({provider,lyric:bounded,reportedDuration:entry.duration_ms});
++                }
++            } catch { /* No matching local entry, corrupted cache, or denied path. */ }
++        }
++        // Never stretch/re-time the cache to fit a different duration. Only two
++        // distinct providers with the full exact current identity key and equal
++        // complete cue data can corroborate an otherwise bounded discrepancy.
++        if(!results.length && durationCandidates.length){
++            const exactFingerprint=(l:DmsVoiceLyric)=>JSON.stringify(l.lyrics.map(x=>[x.startMs, x.text, x.cueLines?.map(c=>[c.startMs,c.endMs,c.agentId,!!c.background,c.value,c.words.map(w=>[w.startMs,w.endMs,w.text])])]));
++            const first=durationCandidates[0];
++            const agree=durationCandidates.every(c=>c.reportedDuration===first.reportedDuration && exactFingerprint(c.lyric)===exactFingerprint(first.lyric));
++            if(agree && new Set(durationCandidates.map(c=>c.provider)).size>=2){
++                const delta=Math.round(Math.abs(first.reportedDuration-identity.duration)/100)/10;
++                return {...first.lyric,source:`DMS (local timing · duration differs ${delta}s)`};
++            }
++        }
++        const rank = (l: StructuredSyncedLyric) => [l.agents?.length ?? 0, l.lyrics.reduce((n,x)=>n+(x.cueLines?.reduce((a,c)=>a+c.words.length,0)??0),0)];
++        results.sort((a,b)=>rank(b)[0]-rank(a)[0] || rank(b)[1]-rank(a)[1]);
++        const best=results[0];
++        if (!best) return null;
++        // Equal-ranked but contradictory vocal assignments are ambiguous.
++        const fingerprint = (l: StructuredSyncedLyric) => JSON.stringify(l.lyrics.map(x=>x.cueLines?.map(c=>[c.startMs,c.endMs,c.agentId,!!c.background,canonical(c.value)])));
++        if (results.slice(1).some(l => rank(l).every((v,i)=>v===rank(best)[i]) && fingerprint(l)!==fingerprint(best))) return null;
++        return best;
++    } catch { return null; }
++};
 diff --git a/src/preload/audiomuse.ts b/src/preload/audiomuse.ts
 new file mode 100755
 index 0000000000000000000000000000000000000000..222cb4fa433957b4b42164e7a807fb1e61688cee
@@ -8235,36 +9724,250 @@ index 0000000000000000000000000000000000000000..aab9c9aa854bc7ac8993cf163f4c89a0
 +    }
 +    return out;
 +}
+diff --git a/src/renderer/features/lyrics/api/dms-wavy-progress.ts b/src/renderer/features/lyrics/api/dms-wavy-progress.ts
+new file mode 100755
+index 0000000000000000000000000000000000000000..80066ed942f28ca79db405b62d8e1a8b209714d2
+--- /dev/null
++++ b/src/renderer/features/lyrics/api/dms-wavy-progress.ts
+@@ -0,0 +1,50 @@
++/** Independent SVG implementation of the mathematical determinate lyric-break
++ * geometry in Dux Modular Shell v2.1.2 (MIT), revision c1d9d6b0acd2e1e4.
++ * References: DCircularWavyProgress.qml, circular_wavy_progress.frag,
++ * LyricsLine.qml. https://github.com/duxlabs-dev/dux-shell/blob/v2.1.2/LICENSE
++ * Unlike the indeterminate spinner, the arc start is fixed and its length is
++ * the song's actual bounded-rest progress. Only its radial wave travels.
++ */
++const TAU = 2 * Math.PI;
++const WAVELENGTH = 15;
++const AMPLITUDE = 1.6;
++const RAMP_SECONDS = 0.5;
++export const DMS_PROGRESS_STROKE = 4;
++export const DMS_PROGRESS_TRACK = 4;
++export const DMS_PROGRESS_GAP = 4;
++const clamp = (v: number, min=0, max=1) => Math.min(max,Math.max(min,v));
++const coord = (x: number) => x.toFixed(3);
++// Reproduce QML cubic bezier timings using a monotonic x inversion.
++const bezier = (x: number, ax: number, ay: number, bx: number, by: number) => {
++    const f = (t: number,a: number,b: number) => 3*(1-t)*(1-t)*t*a + 3*(1-t)*t*t*b + t*t*t;
++    let lo=0,hi=1;
++    for (let i=0;i<14;i++) {const m=(lo+hi)/2;if(f(m,ax,bx)<x)lo=m;else hi=m;}
++    return f((lo+hi)/2,ay,by);
++};
++export const getDmsWavyProgress = (progress: number, elapsed: number, duration: number, size=36, reducedMotion=false) => {
++    const p=clamp(Number.isFinite(progress)?progress:0);
++    const r=Math.max(0,(size-DMS_PROGRESS_STROKE)/2), c=size/2;
++    const count=Math.max(5,Math.round(TAU*r/WAVELENGTH));
++    const sweep=p*TAU, start=-Math.PI/2;
++    const rise=clamp((elapsed-duration*.1)/RAMP_SECONDS), fall=clamp((elapsed-duration*.95)/RAMP_SECONDS);
++    const amplitude=AMPLITUDE * bezier(rise,.2,0,0,1) * (1-bezier(fall,.3,0,.8,.15));
++    const wave= reducedMotion ? 0 : TAU*Math.max(0,elapsed-duration*.1);
++    const a= p===0 || p===1 ? 0 : amplitude;
++    const point=(angle: number, radius: number) => [coord(c+radius*Math.cos(start+angle)), coord(c+radius*Math.sin(start+angle))].join(' ');
++    const arcLength=sweep*r;
++    const clearance=sweep<=0 ? 0 : 2*Math.min(arcLength,DMS_PROGRESS_STROKE/2)+Math.min(arcLength,DMS_PROGRESS_GAP);
++    const trackStart=sweep+(r>0?clearance/r:0), trackStop=TAU-(r>0?clearance/r:0);
++    const drawCircle=(from: number,to: number) => {
++        if (to<=from || !r) return '';
++        if (to-from>=TAU-.0001) return `M${point(from,r)} A${r} ${r} 0 0 1 ${point(from+Math.PI,r)} A${r} ${r} 0 0 1 ${point(to,r)}`;
++        return `M${point(from,r)} A${r} ${r} 0 ${to-from>Math.PI?1:0} 1 ${point(to,r)}`;
++    };
++    // Dense polyline approximates the antialiased radial centerline at <0.5 px spacing.
++    const samples=Math.max(1,Math.ceil(sweep*r*2.5));
++    const progressPath=!sweep || !r ? '' : a<.0001 ? drawCircle(0,sweep) : Array.from({length:samples+1},(_,i)=>{
++        const t=sweep*i/samples;
++        const radial=r-a+a*Math.cos(count*t-wave);
++        return `${i?'L':'M'}${point(t,radial)}`;
++    }).join(' ');
++    return { progressPath,trackPath:drawCircle(trackStart,trackStop),sweep,amplitude:a,waveCount:count,trackStart,trackStop,stroke:DMS_PROGRESS_STROKE,trackStroke:DMS_PROGRESS_TRACK };
++};
+diff --git a/src/renderer/features/lyrics/api/voice-colors.ts b/src/renderer/features/lyrics/api/voice-colors.ts
+new file mode 100755
+index 0000000000000000000000000000000000000000..642c0c09a5bd61cf0ebece03be1f2309a60fca10
+--- /dev/null
++++ b/src/renderer/features/lyrics/api/voice-colors.ts
+@@ -0,0 +1,51 @@
++import type { LyricAgent } from '/@/shared/types/domain-types';
++
++// Colors describe only explicitly attributed lyric rows. Anonymous IDs do not
++// identify a real singer; distinct IDs get stable contrast slots per track.
++const INDIVIDUAL_HUES = ['#60c8fa', '#f58fbf', '#67d8b0', '#efbe74', '#a8a9ff'];
++const GROUP_HUE = '#bf9afa';
++const EXACT_NAMES: Record<string, string> = {
++    'mike shinoda': INDIVIDUAL_HUES[0],
++    'emily armstrong': INDIVIDUAL_HUES[1],
++};
++export const getVoiceHue = (agents: LyricAgent[] | undefined, id: string | undefined): string | undefined => {
++    if (!id || !agents || agents.length < 2) return undefined;
++    const agent = agents.find(a => a.id === id);
++    if (!agent) return undefined;
++    if (agent.role === 'group') return GROUP_HUE;
++    const people = agents.filter(a => a.role !== 'group').sort((a,b) => a.id.localeCompare(b.id,'en',{numeric:true}));
++    const explicit = (a: LyricAgent) => {
++        const name = a.name?.trim().toLowerCase() ?? '';
++        return Object.hasOwn(EXACT_NAMES, name) ? EXACT_NAMES[name] : undefined;
++    };
++    const named = explicit(agent);
++    if (named) return named;
++    const reserved = new Set(people.map(explicit).filter(Boolean));
++    const palette = INDIVIDUAL_HUES.filter(h => !reserved.has(h));
++    const other = people.filter(a => !explicit(a));
++    return palette[other.findIndex(a => a.id === id) % palette.length];
++};
++
++/** The lyric source declares identities; order the main voices by their first
++ * actual entry, matching DMS's duet lanes, never inferred by listening. */
++export const getLeadVoiceOrder = (agents: LyricAgent[] | undefined, lines: {cueLines?: {agentId?: string; startMs: number; background?: boolean}[]}[]): string[] => {
++    const known = new Map(agents?.map(agent=>[agent.id,agent.role]) ?? []);
++    const parts=lines.flatMap(line=>line.cueLines ?? []).filter(c=>c.agentId && !c.background && known.has(c.agentId) && known.get(c.agentId)!=='group' && known.get(c.agentId)!=='bg').sort((a,b)=>a.startMs-b.startMs);
++    return [...new Set(parts.map(c=>c.agentId!))];
++};
++export const getVoiceAlignment = (order:string[], id?:string, isRtl=false): 'left'|'right'|'center' | undefined => {
++    if(order.length<2)return undefined;
++    const slot = id ? order.indexOf(id) : -1;
++    if(slot<0)return 'center';
++    return ((slot%2===0)!==isRtl)?'left':'right';
++};
++
++export const getArtworkVoiceColor = (order:string[], agents:LyricAgent[]|undefined, id?:string):string|undefined => {
++    const agent=agents?.find(a=>a.id===id);
++    if(!agent||order.length<2)return undefined;
++    const lead='var(--lyrics-art-color, var(--theme-colors-primary-filled, var(--theme-colors-foreground)))';
++    const companion='var(--lyrics-art-companion, var(--theme-colors-foreground))';
++    if(agent.role==='group')return `var(--lyrics-art-group, color-mix(in srgb, ${lead}, ${companion}))`;
++    const slot=id?order.indexOf(id):-1;
++    return slot<0?undefined:slot%2===0?lead:companion;
++};
+diff --git a/src/renderer/features/lyrics/api/wrapped-text-sweep.ts b/src/renderer/features/lyrics/api/wrapped-text-sweep.ts
+new file mode 100755
+index 0000000000000000000000000000000000000000..705ee1df7fa5e64ea52af26a20495f29a4f61884
+--- /dev/null
++++ b/src/renderer/features/lyrics/api/wrapped-text-sweep.ts
+@@ -0,0 +1,35 @@
++export type WrappedTextRow = {left:number;top:number;width:number;height:number};
++export function measureWrappedText(element:HTMLElement): WrappedTextRow[] {
++    const box=element.getBoundingClientRect();
++    if(!box.width||!box.height)return [];
++    const scaleX=element.offsetWidth/box.width||1,scaleY=element.offsetHeight/box.height||1;
++    const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);
++    const rows:WrappedTextRow[]=[];
++    while(walker.nextNode()){
++        const range=document.createRange();range.selectNodeContents(walker.currentNode);
++        for(const rect of Array.from(range.getClientRects())){
++            if(rect.width<.5||rect.height<.5)continue;
++            const left=(rect.left-box.left)*scaleX,top=(rect.top-box.top)*scaleY;
++            const width=rect.width*scaleX,height=rect.height*scaleY;
++            const row=rows.find(r=>Math.abs(r.top-top)<3);
++            if(row){const end=Math.max(row.left+row.width,left+width);row.left=Math.min(row.left,left);row.width=end-row.left;row.height=Math.max(row.height,height);}
++            else rows.push({left,top,width,height});
++        }
++    }
++    return rows.sort((a,b)=>a.top-b.top);
++}
++export const calculateWrappedFills=(rows:WrappedTextRow[],progress:number):number[]=>{
++    let remaining=Math.max(0,Math.min(1,progress))*rows.reduce((n,row)=>n+row.width,0);
++    return rows.map(row=>{const fill=Math.max(0,Math.min(1,remaining/Math.max(.01,row.width)));remaining-=row.width;return fill;});
++};
++export const wrappedSweepBackground=(rows:WrappedTextRow[],progress:number,voice=false,rtl=false):string=>{
++    const fills=calculateWrappedFills(rows,progress);
++    const accent=voice?'var(--lyrics-voice-color, var(--lyrics-active-color, var(--theme-colors-foreground)))':'var(--lyrics-active-color, var(--theme-colors-foreground))';
++    const rest=voice?'transparent':`color-mix(in srgb, ${accent} 36%, transparent)`;
++    return rows.map((row,i)=>{
++        const part=fills[i],pct=part*100;
++        const gradient=part<=0? `linear-gradient(${rest},${rest})` : part>=1? `linear-gradient(${accent},${accent})` :
++            `linear-gradient(${rtl?270:90}deg,${accent} 0%,${accent} ${Math.max(0,pct-4)}%,${rest} ${Math.min(100,pct+4)}%,${rest} 100%)`;
++        return `${gradient} ${row.left.toFixed(2)}px ${row.top.toFixed(2)}px / ${row.width.toFixed(2)}px ${row.height.toFixed(2)}px no-repeat`;
++    }).join(',');
++};
 diff --git a/src/renderer/features/player/components/player-art-palette.ts b/src/renderer/features/player/components/player-art-palette.ts
 new file mode 100755
-index 0000000000000000000000000000000000000000..f231804fef7f94efea68dce801471d4e87e8637e
+index 0000000000000000000000000000000000000000..19507f02ecb12c4468cde49cbab0901b0ae207cf
 --- /dev/null
 +++ b/src/renderer/features/player/components/player-art-palette.ts
-@@ -0,0 +1,18 @@
-+/** Keeps player chrome derived from already authorized local art, while leaving
-+ * its pixels unchanged. Neutral or missing art uses the user's theme palette. */
-+export const getPlayerArtPalette = (average?: string) => {
-+    const match = average?.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/);
-+    const raw = match?.slice(1).map(Number);
-+    if (!raw || raw.some(n => n < 0 || n > 255) || Math.max(...raw) - Math.min(...raw) < 16) {
-+        return { art: undefined, background: 'var(--theme-colors-background)' };
-+    }
-+    // Moderately desaturate vivid art hues before mixing into theme surfaces.
-+    // A dark or light theme keeps its established contrasting foreground.
-+    const gray = Math.round(raw.reduce((sum, n) => sum + n, 0) / 3);
-+    const muted = raw.map(n => Math.round(n * .7 + gray * .3));
-+    const art = `rgb(${muted.join(', ')})`;
-+    return {
-+        art,
-+        background: `color-mix(in srgb, var(--theme-colors-background) 77%, ${art} 23%)`,
-+    };
+@@ -0,0 +1,44 @@
++type RGB = [number, number, number];
++const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
++const css = (c: RGB) => `rgb(${c.join(', ')})`;
++const mix = (a: RGB, b: RGB, t: number) => a.map((v, i) => clamp(v * (1-t) + b[i]*t)) as RGB;
++const hsv = ([r,g,b]: RGB): [number,number,number] => {
++    const max=Math.max(r,g,b), min=Math.min(r,g,b), d=max-min;
++    const h=!d?0:max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;
++    return [h/6,max?d/max:0,max/255];
 +};
++const rgb = ([h,s,v]: [number,number,number]): RGB => {
++    const f=(n:number)=>{const k=(n+h*6)%6;return clamp(255*(v-v*s*Math.max(0,Math.min(k,4-k,1))));};
++    return [f(5),f(3),f(1)];
++};
++const lum = (c:RGB) => c.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((s,x,i)=>s+x*[.2126,.7152,.0722][i],0);
++const ratio = (a:RGB,b:RGB) => (Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
++const readable=(c:RGB,bg:RGB):RGB=>{
++    const goal:RGB=lum(bg)<.18?[255,255,255]:[0,0,0];
++    for(let i=0;i<=100;i+=2){const n=mix(c,goal,i/100);if(ratio(n,bg)>=4.5)return n;}
++    return goal;
++};
++export function getArtworkColorsFromPixels(data: Uint8ClampedArray): RGB[]{
++    const pixels:RGB[]=[];
++    for(let i=0;i<data.length;i+=4) if(data[i+3]>=128) pixels.push([data[i],data[i+1],data[i+2]]);
++    function split(p:RGB[],depth:number):RGB[]{
++        if(!p.length)return [];
++        const ranges=[0,1,2].map(n=>Math.max(...p.map(c=>c[n]))-Math.min(...p.map(c=>c[n])));
++        if(depth===4||Math.max(...ranges)<8||p.length<8)return [p.reduce((sum,c)=>sum.map((x,i)=>x+c[i]) as RGB,[0,0,0]).map(x=>clamp(x/p.length)) as RGB];
++        const channel=ranges.indexOf(Math.max(...ranges));p.sort((a,b)=>a[channel]-b[channel]);
++        const mid=Math.floor(p.length/2);return [...split(p.slice(0,mid),depth+1),...split(p.slice(mid),depth+1)];
++    }
++    return split(pixels,0);
++}
++export const getPlayerArtPalette = (average?: string, colors?: RGB[], surface:RGB=[18,18,18]) => {
++    const raw=average?.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/)?.slice(1).map(Number) as RGB|undefined;
++    const choices=(colors|| (raw?[raw]:[])).filter(c=>c.every(n=>n>=0&&n<=255)).map(hsv).filter(([_,s,v])=>s>=.14&&v>=.18&&v<=.98);
++    choices.sort((a,b)=>b[1]*(1-Math.abs(b[2]-.68))-a[1]*(1-Math.abs(a[2]-.68)));
++    if(!choices.length)return {art:undefined,companion:undefined,group:undefined,background:'var(--theme-colors-background)'};
++    const lead=choices[0], separation=(h:number)=>Math.min(Math.abs(h-lead[0]),1-Math.abs(h-lead[0]));
++    const other=choices.filter(c=>separation(c[0])>=1/6).sort((a,b)=>separation(b[0])*b[1]*b[2]-separation(a[0])*a[1]*a[2])[0];
++    const hue=(a:number,b:number)=>((Math.atan2(Math.sin(a*Math.PI*2)+Math.sin(b*Math.PI*2),Math.cos(a*Math.PI*2)+Math.cos(b*Math.PI*2))/(Math.PI*2)) + 1)%1;
++    const tint=rgb([lead[0],lead[1],Math.max(.62,lead[2])]), bg=mix(surface,tint,.28);
++    const art=css(readable(tint,bg));
++    return {art, companion:other?css(readable(rgb([other[0],other[1],Math.max(.62,other[2])]),bg)):undefined,group:other?css(readable(rgb([hue(lead[0],other[0]),(lead[1]+other[1])/2,Math.max(.62,(lead[2]+other[2])/2)]),bg)):undefined,background:`color-mix(in srgb, var(--theme-colors-background) 72%, ${css(tint)} 28%)`};
++};
+diff --git a/src/renderer/features/player/components/use-player-art-palette.ts b/src/renderer/features/player/components/use-player-art-palette.ts
+new file mode 100755
+index 0000000000000000000000000000000000000000..a9432ca635c9b5ddf1dbbe557397fc9890ee24b2
+--- /dev/null
++++ b/src/renderer/features/player/components/use-player-art-palette.ts
+@@ -0,0 +1,28 @@
++import { useEffect, useState } from 'react';
++import { useGraphiteArtworkUrl } from '/@/shared/components/image/use-graphite-artwork-url';
++import { getArtworkColorsFromPixels, getPlayerArtPalette } from './player-art-palette';
++
++export function usePlayerArtPalette(src?:string) {
++    const displaySrc=useGraphiteArtworkUrl(src);
++    const [state,setState]=useState<{src:string,palette:ReturnType<typeof getPlayerArtPalette>}>();
++    useEffect(()=>{
++        if(!displaySrc)return;
++        let canceled=false;
++        const img=new Image();
++        img.onload=()=>{
++            if(canceled)return;
++            try {
++                const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
++                const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return;
++                ctx.drawImage(img,0,0,64,64);
++                const colors=getArtworkColorsFromPixels(ctx.getImageData(0,0,64,64).data);
++                const probe=document.createElement('div');probe.style.backgroundColor='var(--theme-colors-background)';document.body.appendChild(probe);
++                const bg=getComputedStyle(probe).backgroundColor;probe.remove();
++                const surface=bg.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/)?.slice(1).map(Number) as [number,number,number]|undefined;
++                setState({src:displaySrc,palette:getPlayerArtPalette(undefined,colors,surface)});
++            } catch { /* Missing or inaccessible cover uses theme. */ }
++        };
++        img.src=displaySrc;return()=>{canceled=true;img.onload=null;};
++    },[displaySrc]);
++    return state&&state.src===displaySrc?state.palette:getPlayerArtPalette();
++}
 diff --git a/src/renderer/features/player/components/vinyl-artwork.module.css b/src/renderer/features/player/components/vinyl-artwork.module.css
 new file mode 100755
-index 0000000000000000000000000000000000000000..0a9706ca9dfaba64ce3547d18c79c56c416a0181
+index 0000000000000000000000000000000000000000..dce2629eda809edc49900809652db697351d1e4c
 --- /dev/null
 +++ b/src/renderer/features/player/components/vinyl-artwork.module.css
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,106 @@
 +.stage {
 +    position: relative;
 +    isolation: isolate;
@@ -8368,9 +10071,12 @@ index 0000000000000000000000000000000000000000..0a9706ca9dfaba64ce3547d18c79c56c
 +        animation-play-state: paused;
 +    }
 +}
++
++.disc-only {max-width: min(440px,100%); aspect-ratio: 1;}
++.disc-only .record {top:0;left:0;right:0;width:100%;}
 diff --git a/src/renderer/features/player/components/vinyl-artwork.tsx b/src/renderer/features/player/components/vinyl-artwork.tsx
 new file mode 100755
-index 0000000000000000000000000000000000000000..bbe7cbb522d48498cc59f20f782796f7d3e3ad8d
+index 0000000000000000000000000000000000000000..054cb26b9a36ba05ae4b952bcae42df2888cd30f
 --- /dev/null
 +++ b/src/renderer/features/player/components/vinyl-artwork.tsx
 @@ -0,0 +1,37 @@
@@ -8384,7 +10090,7 @@ index 0000000000000000000000000000000000000000..bbe7cbb522d48498cc59f20f782796f7
 +import { useGraphiteArtworkUrl } from '/@/shared/components/image/use-graphite-artwork-url';
 +import { PlayerStatus } from '/@/shared/types/types';
 +
-+export const VinylArtwork = ({ explicit, src }: { explicit?: boolean; src?: null | string }) => {
++export const VinylArtwork = ({ discOnly=false, explicit, src }: { discOnly?: boolean; explicit?: boolean; src?: null | string }) => {
 +    const artwork = useGraphiteArtworkUrl(src);
 +    const song = usePlayerSong();
 +    const status = usePlayerStatus();
@@ -8393,21 +10099,21 @@ index 0000000000000000000000000000000000000000..bbe7cbb522d48498cc59f20f782796f7
 +    const displayArtwork = artwork && artwork !== failedArtwork ? artwork : undefined;
 +
 +    return (
-+        <div aria-hidden="true" className={styles.stage} data-testid="vinyl-artwork">
++        <div aria-hidden="true" className={clsx(styles.stage,discOnly&&styles.discOnly)} data-mode={discOnly?"record":"sleeve"} data-testid="vinyl-artwork">
 +            <div className={styles.record} data-playing={playing} data-testid="vinyl-record">
 +                <div className={styles.label}>
 +                    {displayArtwork && !explicit && <img alt="" draggable={false} src={displayArtwork} />}
 +                    <span className={styles.spindle} />
 +                </div>
 +            </div>
-+            <div className={styles.sleeve}>
++            {!discOnly&&<div className={styles.sleeve} data-testid="vinyl-sleeve">
 +                {displayArtwork ? (
 +                    <img alt="" className={clsx(styles.cover, { [styles.censored]: explicit })} draggable={false}
 +                        onError={() => setFailedArtwork(displayArtwork)} src={displayArtwork} />
 +                ) : (
 +                    <Icon color="muted" icon="itemAlbum" size="25%" />
 +                )}
-+            </div>
++            </div>}
 +        </div>
 +    );
 +};
